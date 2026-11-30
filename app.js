@@ -18,6 +18,8 @@
     discoverPage: 1,
     discoverTotalPages: 1,
     discoverMode: 'filter',
+    discoverSeq: 0,
+    activeAbortController: null,
     currentResults: [],
     lastQuery: '',
     watchlistFilter: 'all',
@@ -46,11 +48,25 @@
       awards: 'all',
       maxRuntime: 240,
       providers: [],
+      moods: [],
+      moodLogic: 'OR',
+      tier: 'all',
+      certification: 'all',
+      watchRegion: 'US',
       sort: 'popularity.desc'
     };
   }
 
   const $ = (id) => document.getElementById(id);
+
+  function readUsers() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(CFG.STORAGE_KEYS.USERS) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
 
   /* ---------- Init ---------- */
   document.addEventListener('DOMContentLoaded', () => {
@@ -112,6 +128,7 @@
   }
 
   function openSettings() {
+    closeMobileSearch();
     renderSettingsControls();
     $('settingsDrawer').classList.remove('hidden');
   }
@@ -120,16 +137,47 @@
     $('settingsDrawer').classList.add('hidden');
   }
 
+  /* ---------- Mobile Search Overlay (Hidden on phone until Search is pressed) ---------- */
+  function isMobileViewport() {
+    return window.matchMedia('(max-width: 768px)').matches;
+  }
+
+  function openMobileSearch() {
+    closeAllPopovers();
+    document.body.classList.add('mobile-search-open');
+    $('mobileSearchBackdrop')?.classList.remove('hidden');
+    document.querySelectorAll('.dock-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mobileNav === 'search');
+    });
+    setTimeout(() => {
+      const input = $('conciergeInput');
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }, 60);
+  }
+
+  function closeMobileSearch() {
+    if (!document.body.classList.contains('mobile-search-open')) return;
+    document.body.classList.remove('mobile-search-open');
+    $('mobileSearchBackdrop')?.classList.add('hidden');
+    document.querySelectorAll('.dock-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mobileNav === state.view);
+    });
+  }
+
   /* ---------- Navigation (Desktop + Mobile Dock) ---------- */
-  function switchView(viewName) {
+  function switchView(viewName, { skipAutoDiscover = false } = {}) {
     state.view = viewName;
     closeAllPopovers();
+    closeMobileSearch();
     document.querySelectorAll('.view-section').forEach((el) => el.classList.remove('active'));
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === viewName));
     document.querySelectorAll('.dock-btn').forEach((b) => b.classList.toggle('active', b.dataset.mobileNav === viewName));
-    $(`${viewName}View`).classList.add('active');
+    $(`${viewName}View`)?.classList.add('active');
 
-    if (viewName === 'discover' && !state.currentResults.length && API.hasTmdbKey()) {
+    if (viewName === 'discover' && !skipAutoDiscover && !state.currentResults.length && API.hasTmdbKey()) {
       runDiscover(1, false);
     }
     if (viewName === 'watchlist') renderWatchlistView();
@@ -149,14 +197,25 @@
       box.querySelector('.filter-trigger')?.setAttribute('aria-expanded', 'false');
     });
 
-    const isMobile = window.matchMedia('(max-width: 768px)').matches;
+    const isMobile = isMobileViewport();
     $('sheetBackdrop').classList.toggle('hidden', !(anyOpen && isMobile));
     document.body.classList.toggle('sheet-open', anyOpen && isMobile);
   }
 
-  /* ---------- Home: Swipeable Hero & Collections ---------- */
+  /* ---------- Home: Swipeable Hero & Whole-Tile Collections ---------- */
   function createSkeletonCards(count = 6) {
     return Array.from({ length: count }, () => `<div class="skeleton-card shimmer"></div>`).join('');
+  }
+
+  function syncShelfArrows(row) {
+    if (!row) return;
+    const block = row.closest('.collection-block');
+    if (!block) return;
+    const prevBtn = block.querySelector('[data-shelf-scroll="-1"]');
+    const nextBtn = block.querySelector('[data-shelf-scroll="1"]');
+    const maxScroll = Math.max(0, row.scrollWidth - row.clientWidth);
+    if (prevBtn) prevBtn.disabled = row.scrollLeft <= 4;
+    if (nextBtn) nextBtn.disabled = maxScroll <= 4 || row.scrollLeft >= maxScroll - 4;
   }
 
   async function loadHomeContent() {
@@ -168,6 +227,14 @@
           <div>
             <p class="eyebrow">${col.eyebrow}</p>
             <h2 class="collection-title">${col.title}</h2>
+          </div>
+          <div class="shelf-nav-group">
+            <button type="button" class="shelf-arrow" data-shelf-scroll="-1" data-shelf-target="col-row-${col.id}" aria-label="Previous ${escapeHtml(col.title)} page" disabled>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <button type="button" class="shelf-arrow" data-shelf-scroll="1" data-shelf-target="col-row-${col.id}" aria-label="Next ${escapeHtml(col.title)} page">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
           </div>
         </div>
         <div class="collection-row" id="col-row-${col.id}">${createSkeletonCards(6)}</div>
@@ -184,21 +251,37 @@
         <div class="hero-skeleton" style="padding:1.5rem;text-align:center;">
           <div>
             <p style="margin:0 0 0.5rem;color:var(--text-primary);">Could not reach TMDB (${escapeHtml(err.message)}).</p>
-            <p class="helper-note">If you're on a network that blocks api.themoviedb.org (e.g. Jio/Airtel), try 1.1.1.1 DNS or another connection.</p>
+            <p class="helper-note">If your network blocks api.themoviedb.org, try 1.1.1.1 DNS or another connection.</p>
           </div>
         </div>`;
     }
 
-    for (const col of CFG.COLLECTIONS) {
+    CFG.COLLECTIONS.forEach((col, colIdx) => {
       API.fetchCollection(col)
         .then((items) => {
           const row = $(`col-row-${col.id}`);
-          row.innerHTML = items.map((item) => createCardHTML(item)).join('');
+          if (!row) return;
+          row.innerHTML = items.length
+            ? items.map((item, idx) => createCardHTML(item, { eager: colIdx === 0 && idx < 6, index: idx })).join('')
+            : `<div class="empty-state" style="min-width:260px;">No titles available for ${escapeHtml(col.title)}.</div>`;
+          attachPosterListeners(row);
+          syncShelfArrows(row);
+          row.addEventListener('scroll', () => syncShelfArrows(row), { passive: true });
         })
         .catch(() => {
           const row = $(`col-row-${col.id}`);
-          if (row) row.innerHTML = `<div class="empty-state" style="min-width:260px;">Unable to reach TMDB for ${col.title}.</div>`;
+          if (row) row.innerHTML = `<div class="empty-state" style="min-width:260px;">Unable to reach TMDB for ${escapeHtml(col.title)}.</div>`;
         });
+    });
+  }
+
+  function preloadNextHeroBackdrop() {
+    if (state.heroItems.length < 2) return;
+    const nextItem = state.heroItems[(state.heroIndex + 1) % state.heroItems.length];
+    if (nextItem?.backdropUrl) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = nextItem.backdropUrl;
     }
   }
 
@@ -208,7 +291,8 @@
     const saved = isInWatchlist(item.media_type, item.id);
 
     $('heroTrack').innerHTML = `
-      <div class="hero-slide" style="background-image: url('${item.backdropUrl}')">
+      <div class="hero-slide">
+        ${item.backdropUrl ? `<div class="hero-backdrop-art" style="background-image:url('${item.backdropUrl}')"></div>` : ''}
         <div class="hero-content">
           <div class="hero-badges">
             <span class="award-badge">${item.media_type === 'tv' ? 'SERIES' : 'FEATURE FILM'} · ${item.displayYear}</span>
@@ -232,11 +316,11 @@
       .map((_, i) => `<button class="hero-dot ${i === state.heroIndex ? 'active' : ''}" data-hero-dot="${i}" aria-label="Slide ${i + 1}"></button>`)
       .join('');
 
-    // Restart smooth progress bar
     const bar = $('heroProgressBar');
     bar.classList.remove('running');
     void bar.offsetWidth;
     bar.classList.add('running');
+    preloadNextHeroBackdrop();
   }
 
   function stepHero(delta) {
@@ -258,11 +342,11 @@
   /* ---------- Filter Controls, Quick Presets & Tap-Again Deselect ---------- */
   function renderFilterControls() {
     $('genrePills').innerHTML = CFG.GENRES.map(
-      (g) => `<button type="button" class="chip" data-genre="${g.id}">${g.name}</button>`
+      (g) => `<button type="button" class="chip" data-genre="${g.id}">${escapeHtml(g.name)}</button>`
     ).join('');
 
     $('languageSelect').innerHTML = CFG.LANGUAGES.map(
-      (l) => `<option value="${l.code}">${l.name}</option>`
+      (l) => `<option value="${l.code}">${escapeHtml(l.name)}</option>`
     ).join('');
 
     $('castPresets').innerHTML = CFG.CAST_PRESETS.map(
@@ -274,19 +358,35 @@
     ).join('');
 
     $('studioPresets').innerHTML = CFG.STUDIO_PRESETS.map(
-      (s) => `<button type="button" class="chip" data-studio-preset="${s.id}" data-network="${Boolean(s.isNetwork)}">${escapeHtml(s.name)}</button>`
+      (s) => `<button type="button" class="chip" data-studio-preset="${s.id}" data-studio-name="${escapeHtml(s.name)}" data-network="${Boolean(s.isNetwork)}">${escapeHtml(s.name)}</button>`
     ).join('');
 
     $('eraPresets').innerHTML = CFG.ERAS.map(
-      (e) => `<button type="button" class="chip ${e.id === 'all' ? 'active' : ''}" data-era="${e.id}">${e.label}</button>`
+      (e) => `<button type="button" class="chip ${e.id === 'all' ? 'active' : ''}" data-era="${e.id}">${escapeHtml(e.label)}</button>`
     ).join('');
 
     $('awardsPills').innerHTML = CFG.AWARDS_PRESETS.map(
-      (a) => `<button type="button" class="chip ${a.id === 'all' ? 'active' : ''}" data-award="${a.id}">${a.label}</button>`
+      (a) => `<button type="button" class="chip ${a.id === 'all' ? 'active' : ''}" data-award="${a.id}">${escapeHtml(a.label)}</button>`
     ).join('');
 
     $('streamingPills').innerHTML = CFG.STREAMING_PROVIDERS.map(
-      (p) => `<button type="button" class="chip" data-provider="${p.id}">${p.name}</button>`
+      (p) => `<button type="button" class="chip" data-provider="${p.id}">${escapeHtml(p.name)}</button>`
+    ).join('');
+
+    $('moodPills').innerHTML = CFG.MOODS.map(
+      (m) => `<button type="button" class="chip" data-mood="${escapeHtml(m.id)}">${escapeHtml(m.name)}</button>`
+    ).join('');
+
+    $('tierPills').innerHTML = CFG.DISCOVERY_TIERS.map(
+      (t) => `<button type="button" class="chip ${t.id === 'all' ? 'active' : ''}" data-tier="${escapeHtml(t.id)}">${escapeHtml(t.label)}</button>`
+    ).join('');
+
+    $('certPills').innerHTML = CFG.CERTIFICATIONS.map(
+      (c) => `<button type="button" class="chip ${c.id === 'all' ? 'active' : ''}" data-cert="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`
+    ).join('');
+
+    $('regionSelect').innerHTML = CFG.WATCH_REGIONS.map(
+      (r) => `<option value="${r.code}">${escapeHtml(r.name)} (${r.code})</option>`
     ).join('');
 
     syncFilterBadges();
@@ -331,6 +431,7 @@
       $('studioPresets').querySelectorAll('[data-studio-preset]').forEach((btn) => {
         const active = state.filters.studios.some((s) => Number(s.id) === Number(btn.dataset.studioPreset));
         btn.classList.toggle('active', active);
+        btn.textContent = `${active ? '✓ ' : ''}${btn.dataset.studioName}`;
       });
     }
   }
@@ -347,9 +448,17 @@
       .join('');
   }
 
+  const FORMAT_LABELS = {
+    movie: 'Movies',
+    tv: 'TV Series',
+    miniseries: 'Miniseries',
+    anime: 'Anime',
+    documentary: 'Documentary'
+  };
+
   function syncFilterBadges() {
     const f = state.filters;
-    const fmtLabel = f.format === 'tv' ? 'TV Series' : f.format.charAt(0).toUpperCase() + f.format.slice(1);
+    const fmtLabel = FORMAT_LABELS[f.format] || 'Movies';
     const langLabel = f.language ? f.language.toUpperCase() : 'Any';
     $('badge-format').textContent = `${fmtLabel} · ${langLabel}`;
 
@@ -381,6 +490,17 @@
     if (f.providers.length) rtParts.push(`${f.providers.length} stream`);
     $('badge-runtime').textContent = rtParts.length ? rtParts.join(' · ') : 'Any';
 
+    const mNames = f.moods.map((id) => CFG.MOODS.find((m) => m.id === id)?.name).filter(Boolean);
+    $('badge-mood').textContent = mNames.length
+      ? `${mNames.slice(0, 2).join(f.moodLogic === 'OR' ? ' / ' : ' + ')}${mNames.length > 2 ? ` +${mNames.length - 2}` : ''}`
+      : 'Any';
+
+    const audParts = [];
+    if (f.tier !== 'all') audParts.push(CFG.DISCOVERY_TIERS.find((t) => t.id === f.tier)?.label || f.tier);
+    if (f.certification !== 'all') audParts.push(f.certification);
+    audParts.push(f.watchRegion || 'US');
+    $('badge-audience').textContent = audParts.length === 1 ? `All · ${f.watchRegion || 'US'}` : audParts.join(' · ');
+
     setPopoverActive('format', f.format !== 'movie' || Boolean(f.language));
     setPopoverActive('genre', f.genres.length > 0);
     setPopoverActive('imdb', f.minImdb > 0);
@@ -391,6 +511,8 @@
     setPopoverActive('era', Boolean(f.yearFrom || f.yearTo));
     setPopoverActive('awards', f.awards !== 'all');
     setPopoverActive('runtime', f.maxRuntime < 240 || f.providers.length > 0);
+    setPopoverActive('mood', f.moods.length > 0);
+    setPopoverActive('audience', f.tier !== 'all' || f.certification !== 'all' || (f.watchRegion && f.watchRegion !== 'US'));
 
     renderActiveFilterStrip();
   }
@@ -402,6 +524,7 @@
   function renderActiveFilterStrip() {
     const f = state.filters;
     const chips = [];
+    if (f.format !== 'movie') chips.push({ type: 'format', id: '', label: FORMAT_LABELS[f.format] || f.format });
     if (f.language) chips.push({ type: 'language', id: '', label: `Lang: ${f.language.toUpperCase()}` });
     if (f.minImdb > 0) chips.push({ type: 'imdb', id: '', label: `IMDb ≥ ${f.minImdb.toFixed(1)}` });
     if (f.minLetterboxd > 0) chips.push({ type: 'letterboxd', id: '', label: `Letterboxd ≥ ${f.minLetterboxd.toFixed(1)}★` });
@@ -409,12 +532,23 @@
       const g = CFG.GENRES.find((x) => x.id === id);
       if (g) chips.push({ type: 'genre', id, label: g.name });
     });
+    f.moods.forEach((id) => {
+      const m = CFG.MOODS.find((x) => x.id === id);
+      if (m) chips.push({ type: 'mood', id, label: m.name });
+    });
     f.cast.forEach((p) => chips.push({ type: 'cast', id: p.id, label: p.name }));
     f.directors.forEach((p) => chips.push({ type: 'director', id: p.id, label: `Dir: ${p.name}` }));
     f.studios.forEach((s) => chips.push({ type: 'studio', id: s.id, label: s.name }));
     if (f.yearFrom || f.yearTo) chips.push({ type: 'era', id: '', label: `${f.yearFrom || '…'}–${f.yearTo || '…'}` });
     if (f.awards !== 'all') chips.push({ type: 'awards', id: '', label: CFG.AWARDS_PRESETS.find((a) => a.id === f.awards)?.label || f.awards });
     if (f.maxRuntime < 240) chips.push({ type: 'runtime', id: '', label: `Under ${f.maxRuntime}m` });
+    f.providers.forEach((id) => {
+      const p = CFG.STREAMING_PROVIDERS.find((x) => x.id === id);
+      if (p) chips.push({ type: 'provider', id, label: p.name });
+    });
+    if (f.tier !== 'all') chips.push({ type: 'tier', id: '', label: CFG.DISCOVERY_TIERS.find((t) => t.id === f.tier)?.label || f.tier });
+    if (f.certification !== 'all') chips.push({ type: 'cert', id: '', label: `Rated ${f.certification}` });
+    if (f.watchRegion && f.watchRegion !== 'US') chips.push({ type: 'region', id: '', label: `Region: ${f.watchRegion}` });
 
     const strip = $('activeFiltersStrip');
     if (!chips.length) {
@@ -426,7 +560,7 @@
     strip.innerHTML = chips
       .map(
         (c) => `
-      <button type="button" class="tag-removable" data-strip-remove="${c.type}" data-strip-id="${c.id}">
+      <button type="button" class="tag-removable" data-strip-remove="${c.type}" data-strip-id="${escapeHtml(c.id)}">
         <span>${escapeHtml(c.label)}</span>
         <span aria-hidden="true">×</span>
       </button>`
@@ -446,6 +580,7 @@
   function renderDiscoverGrid(items, append = false, metaPrefix = '') {
     const grid = $('discoverGrid');
     const isRatingSort = ['imdb.desc', 'imdb.asc', 'letterboxd.desc', 'letterboxd.asc'].includes(state.filters.sort);
+    const keepUnrated = state.discoverMode !== 'filter';
 
     if (!append) state.currentResults = items;
     else {
@@ -459,8 +594,8 @@
       });
     }
 
-    const displayList = API.sortAndSanitize(state.currentResults, state.filters.sort);
-    const ratedNote = isRatingSort ? ' · unrated titles hidden' : '';
+    const displayList = API.sortAndSanitize(state.currentResults, state.filters.sort, keepUnrated);
+    const ratedNote = isRatingSort && !keepUnrated ? ' · unrated titles hidden' : '';
     $('resultsMeta').textContent = `${metaPrefix}${displayList.length} title${displayList.length === 1 ? '' : 's'}${ratedNote}`;
 
     if (!displayList.length) {
@@ -468,7 +603,10 @@
       return;
     }
 
-    grid.innerHTML = displayList.map((item) => createCardHTML(item)).join('');
+    grid.innerHTML = displayList
+      .map((item, idx) => createCardHTML(item, { eager: !append && idx < 6, index: idx }))
+      .join('');
+    attachPosterListeners(grid);
   }
 
   async function runDiscover(page = 1, append = false) {
@@ -478,16 +616,23 @@
     }
 
     closeAllPopovers();
+    if (state.activeAbortController) state.activeAbortController.abort();
+    const controller = new AbortController();
+    state.activeAbortController = controller;
+    const seq = ++state.discoverSeq;
+
     state.discoverMode = 'filter';
     state.discoverPage = page;
     if (!append) $('discoverGrid').innerHTML = createSkeletonCards(8);
 
     try {
-      const data = await API.discoverWithFilters(state.filters, page);
+      const data = await API.discoverWithFilters(state.filters, page, controller.signal);
+      if (seq !== state.discoverSeq) return;
       state.discoverTotalPages = data.total_pages;
       renderDiscoverGrid(data.results, append, 'Showing ');
-      $('paginationBar').classList.toggle('hidden', page >= state.discoverTotalPages);
+      $('paginationBar').classList.toggle('hidden', !data.results.length || page >= state.discoverTotalPages);
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== state.discoverSeq) return;
       $('discoverGrid').innerHTML = `<div class="empty-state">Unable to load catalog (${escapeHtml(err.message)}).</div>`;
     }
   }
@@ -500,7 +645,14 @@
       return;
     }
 
-    switchView('discover');
+    closeMobileSearch();
+    switchView('discover', { skipAutoDiscover: true });
+
+    if (state.activeAbortController) state.activeAbortController.abort();
+    const controller = new AbortController();
+    state.activeAbortController = controller;
+    const seq = ++state.discoverSeq;
+
     state.lastQuery = clean;
     $('paginationBar').classList.add('hidden');
 
@@ -518,15 +670,18 @@
       if (useAI) {
         state.discoverMode = 'ai';
         results = (await API.aiNaturalLanguageDiscover(clean)) || [];
+        if (seq !== state.discoverSeq) return;
         prefix = `✦ AI Grounded “${clean}” — `;
       }
       if (!useAI || !results.length) {
         state.discoverMode = 'search';
-        const data = await API.searchMulti(clean, 1);
+        const data = await API.searchMulti(clean, 1, controller.signal);
+        if (seq !== state.discoverSeq) return;
         results = data.results;
       }
       renderDiscoverGrid(results, false, prefix);
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== state.discoverSeq) return;
       $('discoverGrid').innerHTML = `<div class="empty-state">Search failed: ${escapeHtml(err.message)}</div>`;
     }
   }
@@ -541,8 +696,40 @@
     }
   }
 
-  /* ---------- Media Card ---------- */
-  function createCardHTML(item) {
+  /* ---------- Crisp Poster Loader & Media Card ---------- */
+  function attachPosterListeners(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('img[data-poster-img]').forEach((img) => {
+      if (img.dataset.boundPoster === '1') return;
+      img.dataset.boundPoster = '1';
+
+      const markLoaded = () => img.classList.add('is-loaded');
+
+      if (img.complete && img.naturalWidth > 0) {
+        markLoaded();
+        return;
+      }
+
+      img.addEventListener('load', markLoaded, { once: true });
+      img.addEventListener('error', () => {
+        const fallback = img.dataset.fallbackSrc;
+        if (fallback && img.dataset.fallbackTried !== '1') {
+          img.dataset.fallbackTried = '1';
+          img.removeAttribute('srcset');
+          img.src = fallback;
+          return;
+        }
+        const placeholder = document.createElement('div');
+        placeholder.className = img.classList.contains('detail-poster')
+          ? 'poster-placeholder detail-poster'
+          : 'poster-placeholder';
+        placeholder.textContent = img.dataset.fallbackTitle || img.alt || 'Untitled';
+        img.replaceWith(placeholder);
+      });
+    });
+  }
+
+  function createCardHTML(item, { eager = false, index = 0 } = {}) {
     const saved = isInWatchlist(item.media_type, item.id);
     const metaData = encodeURIComponent(
       JSON.stringify({
@@ -551,6 +738,8 @@
         displayTitle: item.displayTitle,
         displayYear: item.displayYear,
         posterUrl: item.posterUrl,
+        posterFallbackUrl: item.posterFallbackUrl || '',
+        posterSrcSet: item.posterSrcSet || '',
         imdbScore: item.imdbScore,
         letterboxdScore: item.letterboxdScore,
         hasImdb: item.hasImdb,
@@ -559,14 +748,28 @@
       })
     );
 
+    const safeTitle = escapeHtml(item.displayTitle);
+    const posterMarkup = item.posterUrl
+      ? `<img
+            data-poster-img="1"
+            src="${item.posterUrl}"
+            ${item.posterSrcSet ? `srcset="${item.posterSrcSet}" sizes="(max-width: 560px) 46vw, (max-width: 960px) 28vw, 240px"` : ''}
+            ${item.posterFallbackUrl ? `data-fallback-src="${item.posterFallbackUrl}"` : ''}
+            data-fallback-title="${safeTitle}"
+            alt="${safeTitle}"
+            loading="${eager ? 'eager' : 'lazy'}"
+            fetchpriority="${eager ? 'high' : 'auto'}"
+            decoding="async"
+          />`
+      : `<div class="poster-placeholder">${safeTitle}</div>`;
+
     return `
-      <article class="media-card" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">
+      <article class="media-card" style="--i:${Math.min(index, 12)}" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">
         <div class="poster-wrap">
-          ${
-            item.posterUrl
-              ? `<img src="${item.posterUrl}" alt="${escapeHtml(item.displayTitle)}" loading="lazy" />`
-              : `<div class="poster-placeholder">${escapeHtml(item.displayTitle)}</div>`
-          }
+          ${posterMarkup}
+          <div class="card-hover-veil" aria-hidden="true">
+            <span class="card-inspect-pill">Dossier</span>
+          </div>
           ${item.awardBadge ? `<span class="card-laurel">${SVG_LAUREL} PRESTIGE</span>` : ''}
           <button
             type="button"
@@ -577,7 +780,7 @@
           >${saved ? '✓' : '+'}</button>
         </div>
         <div class="card-body">
-          <h3 class="card-title">${escapeHtml(item.displayTitle)}</h3>
+          <h3 class="card-title">${safeTitle}</h3>
           <div class="card-sub">${item.displayYear} · ${item.media_type === 'tv' ? 'Series' : 'Film'}</div>
           ${item.aiReason ? `<div class="card-sub" style="color:var(--accent);">${escapeHtml(item.aiReason)}</div>` : ''}
           <div class="ratings-strip">
@@ -612,14 +815,27 @@
           : '—';
       const genres = (d.genres || []).map((g) => g.name).join(' · ');
       const videos = API.extractYouTubeVideos(d);
+      const safeTitle = escapeHtml(d.displayTitle);
+      const bannerArt = d.backdropUrl || d.posterUrl || '';
+      const detailPosterMarkup = d.posterUrl
+        ? `<img
+            class="detail-poster"
+            data-poster-img="1"
+            src="${d.posterUrl}"
+            ${d.posterFallbackUrl ? `data-fallback-src="${d.posterFallbackUrl}"` : ''}
+            data-fallback-title="${safeTitle}"
+            alt="${safeTitle}"
+            decoding="async"
+          />`
+        : `<div class="poster-placeholder detail-poster">${safeTitle}</div>`;
 
       body.innerHTML = `
-        <div class="detail-banner" style="background-image:url('${d.backdropUrl || d.posterUrl}')"></div>
+        <div class="detail-banner" ${bannerArt ? `style="background-image:url('${bannerArt}')"` : ''}></div>
         <div class="detail-content">
-          <img class="detail-poster" src="${d.posterUrl}" alt="${escapeHtml(d.displayTitle)}" />
+          ${detailPosterMarkup}
           <div>
             <p class="eyebrow">${mediaType === 'tv' ? 'TELEVISION SERIES' : 'FEATURE FILM'} · ${d.displayYear} · ${runtime}</p>
-            <h2 class="detail-title" id="detailTitle">${escapeHtml(d.displayTitle)}</h2>
+            <h2 class="detail-title" id="detailTitle">${safeTitle}</h2>
             <div class="detail-meta-line">${escapeHtml(genres || 'Cinema')}</div>
 
             <div class="detail-badges-row">
@@ -655,6 +871,8 @@
             </div>
           </div>
         </div>`;
+
+      attachPosterListeners(body);
 
       $('detailPlayTrailerBtn')?.addEventListener('click', () => openTrailerTheater(d.displayTitle, videos));
       $('detailWatchlistBtn')?.addEventListener('click', () => {
@@ -752,6 +970,7 @@
       displayTitle: item.displayTitle,
       displayYear: item.displayYear,
       posterUrl: item.posterUrl,
+      posterFallbackUrl: item.posterFallbackUrl || '',
       imdbScore: item.imdbScore,
       letterboxdScore: item.letterboxdScore,
       hasImdb: Boolean(item.imdbScore),
@@ -772,7 +991,7 @@
   }
 
   function renderWatchlistView() {
-    const users = JSON.parse(localStorage.getItem(CFG.STORAGE_KEYS.USERS) || '{}');
+    const users = readUsers();
     const displayName = state.activeUser ? users[state.activeUser]?.displayName || state.activeUser : 'Guest';
     $('watchlistHeading').textContent = `${displayName}’s Watchlist`;
 
@@ -790,26 +1009,32 @@
     }
 
     grid.innerHTML = filtered
-      .map(
-        (item) => `
-      <article class="media-card" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">
+      .map((item, idx) => {
+        const safeTitle = escapeHtml(item.displayTitle);
+        return `
+      <article class="media-card" style="--i:${Math.min(idx, 12)}" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">
         <div class="poster-wrap">
-          ${item.posterUrl ? `<img src="${item.posterUrl}" alt="${escapeHtml(item.displayTitle)}" />` : `<div class="poster-placeholder">${escapeHtml(item.displayTitle)}</div>`}
+          ${
+            item.posterUrl
+              ? `<img data-poster-img="1" src="${item.posterUrl}" ${item.posterFallbackUrl ? `data-fallback-src="${item.posterFallbackUrl}"` : ''} data-fallback-title="${safeTitle}" alt="${safeTitle}" loading="lazy" decoding="async" />`
+              : `<div class="poster-placeholder">${safeTitle}</div>`
+          }
           <button type="button" class="card-wl-btn ${item.watched ? 'saved' : ''}" data-action="toggle-watched" data-type="${item.media_type}" data-id="${item.id}" title="Toggle Watched">
             ${item.watched ? '✓' : '○'}
           </button>
         </div>
         <div class="card-body">
-          <h3 class="card-title">${escapeHtml(item.displayTitle)}</h3>
+          <h3 class="card-title">${safeTitle}</h3>
           <div class="card-sub">${item.displayYear} · ${item.watched ? 'Watched' : 'To Watch'}</div>
           <div class="ratings-strip">
             ${item.imdbScore ? `<span class="rating-pill rating-imdb">IMDb ${item.imdbScore}</span>` : ''}
             ${item.letterboxdScore ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${item.letterboxdScore}</span>` : ''}
           </div>
         </div>
-      </article>`
-      )
+      </article>`;
+      })
       .join('');
+    attachPosterListeners(grid);
   }
 
   /* ---------- Member Auth (Log In / Sign Up) ---------- */
@@ -830,7 +1055,7 @@
   }
 
   function updateAuthUI() {
-    const users = JSON.parse(localStorage.getItem(CFG.STORAGE_KEYS.USERS) || '{}');
+    const users = readUsers();
     const isSignedIn = Boolean(state.activeUser && users[state.activeUser]);
 
     $('guestAuthButtons').classList.toggle('hidden', isSignedIn);
@@ -879,7 +1104,7 @@
       return;
     }
 
-    const users = JSON.parse(localStorage.getItem(CFG.STORAGE_KEYS.USERS) || '{}');
+    const users = readUsers();
     const hashed = await sha256(`${username}::wwt_archive_salt::${password}`);
 
     if (state.authMode === 'signup') {
@@ -925,13 +1150,20 @@
       btn.addEventListener('click', () => {
         const dest = btn.dataset.mobileNav;
         if (dest === 'search') {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          setTimeout(() => $('conciergeInput').focus(), 220);
+          if (isMobileViewport()) {
+            if (document.body.classList.contains('mobile-search-open')) closeMobileSearch();
+            else openMobileSearch();
+          } else {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            setTimeout(() => $('conciergeInput')?.focus(), 220);
+          }
           return;
         }
         switchView(dest);
       });
     });
+    $('closeMobileSearchBtn')?.addEventListener('click', closeMobileSearch);
+    $('mobileSearchBackdrop')?.addEventListener('click', closeMobileSearch);
     $('brandHomeBtn').addEventListener('click', (e) => {
       e.preventDefault();
       switchView('home');
@@ -990,6 +1222,12 @@
               : 'Showing films by <strong>any</strong> selected director. Tap again to deselect.';
         } else if (target === 'studio') {
           state.filters.studioLogic = val;
+        } else if (target === 'mood') {
+          state.filters.moodLogic = val;
+          $('moodLogicHint').innerHTML =
+            val === 'AND'
+              ? 'Combine tones: <strong>AND</strong> matches titles sharing all selected moods.'
+              : 'Pick one or more moods. <strong>OR</strong> matches any selected vibe.';
         }
         syncFilterBadges();
       });
@@ -1022,16 +1260,52 @@
       startHeroAutoRotate();
     });
 
+    // Whole-Tile Shelf Arrows & Resize Sync
+    $('collectionsContainer').addEventListener('click', (e) => {
+      const arrow = e.target.closest('[data-shelf-scroll]');
+      if (!arrow) return;
+      const row = $(arrow.dataset.shelfTarget);
+      if (!row) return;
+      const dir = Number(arrow.dataset.shelfScroll);
+      const step = Math.max(row.clientWidth - 24, 240);
+      row.scrollBy({ left: dir * step, behavior: 'smooth' });
+      setTimeout(() => syncShelfArrows(row), 360);
+    });
+
+    window.addEventListener('resize', () => {
+      if (!isMobileViewport()) closeMobileSearch();
+      document.querySelectorAll('.collection-row').forEach(syncShelfArrows);
+    });
+
+    // Subtle Pointer Specular Sheen on Cards (Desktop)
+    const updateCardSheen = (e) => {
+      const card = e.target.closest('.media-card');
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty('--mx', `${(e.clientX - rect.left).toFixed(1)}px`);
+      card.style.setProperty('--my', `${(e.clientY - rect.top).toFixed(1)}px`);
+    };
+    $('homeView').addEventListener('pointermove', updateCardSheen, { passive: true });
+    $('discoverView').addEventListener('pointermove', updateCardSheen, { passive: true });
+    $('watchlistView').addEventListener('pointermove', updateCardSheen, { passive: true });
+
     // Search
+    const searchInputWrap = $('conciergeInput').closest('.concierge-input-wrap');
     $('conciergeSearchForm').addEventListener('submit', (e) => {
       e.preventDefault();
       runConciergeSearch($('conciergeInput').value, false);
     });
     $('aiConciergeBtn').addEventListener('click', () => runConciergeSearch($('conciergeInput').value, true));
-    $('conciergeInput').addEventListener('input', (e) => $('clearSearchBtn').classList.toggle('hidden', !e.target.value));
+    $('conciergeInput').addEventListener('input', (e) => {
+      const hasVal = Boolean(e.target.value);
+      $('clearSearchBtn').classList.toggle('hidden', !hasVal);
+      searchInputWrap?.classList.toggle('has-text', hasVal);
+    });
     $('clearSearchBtn').addEventListener('click', () => {
       $('conciergeInput').value = '';
       $('clearSearchBtn').classList.add('hidden');
+      searchInputWrap?.classList.remove('has-text');
+      $('conciergeInput').focus();
     });
 
     // Delegated Card & Hero Actions
@@ -1042,10 +1316,14 @@
 
       if (action === 'card-watchlist') {
         e.stopPropagation();
-        const item = JSON.parse(decodeURIComponent(target.dataset.payload));
-        const nowSaved = toggleWatchlistItem(item);
-        target.classList.toggle('saved', nowSaved);
-        target.textContent = nowSaved ? '✓' : '+';
+        try {
+          const item = JSON.parse(decodeURIComponent(target.dataset.payload));
+          const nowSaved = toggleWatchlistItem(item);
+          target.classList.toggle('saved', nowSaved);
+          target.textContent = nowSaved ? '✓' : '+';
+        } catch {
+          showToast('Unable to update watchlist.');
+        }
         return;
       }
       if (action === 'toggle-watched') {
@@ -1060,7 +1338,11 @@
         return;
       }
       if (action === 'toggle-watchlist') {
-        const item = state.heroItems[state.heroIndex];
+        const targetId = Number(target.dataset.id);
+        const targetType = target.dataset.type;
+        const item =
+          state.heroItems.find((x) => x.media_type === targetType && Number(x.id) === targetId) ||
+          state.heroItems[state.heroIndex];
         if (item) {
           toggleWatchlistItem(item);
           renderHeroSlide();
@@ -1163,7 +1445,7 @@
       if (!btn) return;
       toggleEntityFilter('studio', {
         id: Number(btn.dataset.studioPreset),
-        name: btn.textContent.trim(),
+        name: btn.dataset.studioName || btn.textContent.replace(/^✓\s*/, '').trim(),
         isNetwork: btn.dataset.network === 'true'
       });
     });
@@ -1193,13 +1475,32 @@
       const btn = e.target.closest('[data-strip-remove]');
       if (!btn) return;
       const type = btn.dataset.stripRemove;
-      const id = Number(btn.dataset.stripId);
+      const rawId = btn.dataset.stripId;
+      const id = Number(rawId);
 
       if (type === 'cast' || type === 'director' || type === 'studio') {
         toggleEntityFilter(type, { id, name: '' });
+      } else if (type === 'format') {
+        state.filters.format = 'movie';
+        $('formatPills').querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.format === 'movie'));
       } else if (type === 'genre') {
         state.filters.genres = state.filters.genres.filter((g) => g !== id);
         $('genrePills').querySelector(`[data-genre="${id}"]`)?.classList.remove('active');
+      } else if (type === 'mood') {
+        state.filters.moods = state.filters.moods.filter((m) => m !== rawId);
+        $('moodPills').querySelector(`[data-mood="${rawId}"]`)?.classList.remove('active');
+      } else if (type === 'provider') {
+        state.filters.providers = state.filters.providers.filter((p) => p !== id);
+        $('streamingPills').querySelector(`[data-provider="${id}"]`)?.classList.remove('active');
+      } else if (type === 'tier') {
+        state.filters.tier = 'all';
+        $('tierPills').querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.tier === 'all'));
+      } else if (type === 'cert') {
+        state.filters.certification = 'all';
+        $('certPills').querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.cert === 'all'));
+      } else if (type === 'region') {
+        state.filters.watchRegion = 'US';
+        $('regionSelect').value = 'US';
       } else if (type === 'imdb') {
         state.filters.minImdb = 0;
         $('minImdbRange').value = 0;
@@ -1280,6 +1581,41 @@
       syncFilterBadges();
     });
 
+    // Mood & Vibe (#11) + Tier, Certification & Region (#12)
+    $('moodPills').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mood]');
+      if (!btn) return;
+      const id = btn.dataset.mood;
+      const idx = state.filters.moods.indexOf(id);
+      if (idx >= 0) state.filters.moods.splice(idx, 1);
+      else state.filters.moods.push(id);
+      btn.classList.toggle('active');
+      syncFilterBadges();
+    });
+
+    $('tierPills').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tier]');
+      if (!btn) return;
+      $('tierPills').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+      btn.classList.add('active');
+      state.filters.tier = btn.dataset.tier;
+      syncFilterBadges();
+    });
+
+    $('certPills').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-cert]');
+      if (!btn) return;
+      $('certPills').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+      btn.classList.add('active');
+      state.filters.certification = btn.dataset.cert;
+      syncFilterBadges();
+    });
+
+    $('regionSelect').addEventListener('change', (e) => {
+      state.filters.watchRegion = e.target.value;
+      syncFilterBadges();
+    });
+
     // Sorter Controls
     $('sorterQuickPills').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-sort-val]');
@@ -1304,12 +1640,29 @@
       $('yearToInput').value = '';
       $('maxRuntimeRange').value = 240;
       $('maxRuntimeVal').textContent = 'Any';
+      $('regionSelect').value = 'US';
       document.querySelectorAll('#filterBarShell .chip').forEach((c) => c.classList.remove('active'));
       $('formatPills').querySelector('[data-format="movie"]')?.classList.add('active');
       $('imdbPresets').querySelector('[data-imdb-preset="0"]')?.classList.add('active');
       $('lbPresets').querySelector('[data-lb-preset="0"]')?.classList.add('active');
       $('eraPresets').querySelector('[data-era="all"]')?.classList.add('active');
       $('awardsPills').querySelector('[data-award="all"]')?.classList.add('active');
+      $('tierPills').querySelector('[data-tier="all"]')?.classList.add('active');
+      $('certPills').querySelector('[data-cert="all"]')?.classList.add('active');
+
+      // Reset AND / OR segmented switches and hints back to defaults
+      const defaultLogics = { genre: 'AND', cast: 'AND', director: 'OR', studio: 'OR', mood: 'OR' };
+      document.querySelectorAll('[data-logic-toggle]').forEach((group) => {
+        const defVal = defaultLogics[group.dataset.logicToggle] || 'OR';
+        group.querySelectorAll('.logic-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.logicVal === defVal);
+        });
+      });
+      $('genreLogicHint').innerHTML = 'Matching titles that contain <strong>all</strong> selected genres.';
+      $('castLogicHint').innerHTML = 'Tap any actor to toggle. <strong>AND</strong> finds titles where they co-star together.';
+      $('directorLogicHint').innerHTML = 'Showing films by <strong>any</strong> selected director. Tap again to deselect.';
+      $('moodLogicHint').innerHTML = 'Pick one or more moods. <strong>OR</strong> matches any selected vibe.';
+
       syncEntityUI('cast');
       syncEntityUI('director');
       syncEntityUI('studio');
@@ -1427,13 +1780,47 @@
       if (state.view === 'watchlist') renderWatchlistView();
     });
 
+    // Global Keyboard Shortcuts (/, ArrowLeft/Right on Home, Escape)
     document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
-      closeAllPopovers();
-      closeTrailerTheater();
-      $('detailModal').classList.add('hidden');
-      $('authModal').classList.add('hidden');
-      closeSettings();
+      const tag = document.activeElement?.tagName;
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (e.key === '/' && !isTyping && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (isMobileViewport()) {
+          openMobileSearch();
+        } else {
+          $('conciergeInput')?.focus();
+          $('conciergeInput')?.select();
+        }
+        return;
+      }
+
+      const anyModalOpen =
+        !$('detailModal').classList.contains('hidden') ||
+        !$('trailerModal').classList.contains('hidden') ||
+        !$('authModal').classList.contains('hidden') ||
+        !$('settingsDrawer').classList.contains('hidden');
+
+      if (!isTyping && !anyModalOpen && state.view === 'home') {
+        if (e.key === 'ArrowLeft') {
+          stepHero(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          stepHero(1);
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
+        closeAllPopovers();
+        closeMobileSearch();
+        closeTrailerTheater();
+        $('detailModal').classList.add('hidden');
+        $('authModal').classList.add('hidden');
+        closeSettings();
+      }
     });
   }
 
