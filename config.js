@@ -20,7 +20,7 @@ window.WWT_CONFIG = {
     USERS: 'wwt_users_v2',
     ACTIVE_USER: 'wwt_active_user_v2',
     WATCHLIST_PREFIX: 'wwt_watchlist_',
-    CACHE_PREFIX: 'wwt_cache_v3_'
+    CACHE_PREFIX: 'wwt_cache_v4_'
   },
 
   // 3 Refined Dark Surfaces
@@ -54,7 +54,10 @@ window.WWT_CONFIG = {
     { id: 36, name: 'History' },
     { id: 10752, name: 'War', tvId: 10768 },
     { id: 16, name: 'Animation' },
-    { id: 99, name: 'Documentary' }
+    { id: 99, name: 'Documentary' },
+    { id: 10751, name: 'Family' },
+    { id: 10402, name: 'Music' },
+    { id: 37, name: 'Western' }
   ],
 
   LANGUAGES: [
@@ -70,7 +73,50 @@ window.WWT_CONFIG = {
     { code: 'fr', name: 'French' },
     { code: 'es', name: 'Spanish' },
     { code: 'it', name: 'Italian' },
-    { code: 'de', name: 'German' }
+    { code: 'de', name: 'German' },
+    { code: 'pt', name: 'Portuguese' },
+    { code: 'tr', name: 'Turkish' },
+    { code: 'zh', name: 'Mandarin' }
+  ],
+
+  // Curated Cinema Moods & Vibes (mapped to TMDB keywords / genre profiles)
+  MOODS: [
+    { id: 'mind-bending', name: 'Mind-Bending', keywords: [4565, 9748, 12565], genres: [878, 9648] },
+    { id: 'neo-noir', name: 'Neo-Noir', keywords: [207268, 9826], genres: [80, 53] },
+    { id: 'slow-burn', name: 'Slow Burn', keywords: [10683, 18035], genres: [18, 9648] },
+    { id: 'feel-good', name: 'Feel-Good', keywords: [180547, 9713], genres: [35, 10751] },
+    { id: 'dark-gritty', name: 'Dark & Gritty', keywords: [9748, 10714], genres: [80, 18] },
+    { id: 'plot-twist', name: 'Plot Twist', keywords: [10123, 12565], genres: [53, 9648] },
+    { id: 'psychological', name: 'Psychological', keywords: [12565, 9712], genres: [53, 18] },
+    { id: 'adrenaline', name: 'Adrenaline Rush', keywords: [9748, 10349], genres: [28, 53] },
+    { id: 'coming-of-age', name: 'Coming of Age', keywords: [10683], genres: [18, 35] },
+    { id: 'romantic-poetic', name: 'Poetic Romance', keywords: [9673], genres: [10749, 18] },
+    { id: 'epic-grand', name: 'Epic & Grand', keywords: [6917, 14643], genres: [12, 36] },
+    { id: 'cozy', name: 'Cozy & Warm', keywords: [180547], genres: [35, 16] }
+  ],
+
+  CERTIFICATIONS: [
+    { id: 'all', label: 'Any Rating' },
+    { id: 'G', label: 'G / Family' },
+    { id: 'PG', label: 'Up to PG' },
+    { id: 'PG-13', label: 'Up to PG-13' },
+    { id: 'R', label: 'R / Mature' }
+  ],
+
+  DISCOVERY_TIERS: [
+    { id: 'all', label: 'All Releases' },
+    { id: 'blockbusters', label: 'Blockbusters' },
+    { id: 'hidden_gems', label: 'Hidden Gems' },
+    { id: 'critics_cult', label: 'Critics’ Cult' }
+  ],
+
+  WATCH_REGIONS: [
+    { code: 'US', name: 'United States' },
+    { code: 'IN', name: 'India' },
+    { code: 'GB', name: 'United Kingdom' },
+    { code: 'CA', name: 'Canada' },
+    { code: 'AU', name: 'Australia' },
+    { code: 'JP', name: 'Japan' }
   ],
 
   // Tap-to-select & tap-again-to-deselect curated stars
@@ -165,7 +211,10 @@ window.WWT_CONFIG = {
     { id: 337, name: 'Disney+' },
     { id: 350, name: 'Apple TV+' },
     { id: 1899, name: 'Max' },
-    { id: 11, name: 'MUBI' }
+    { id: 11, name: 'MUBI' },
+    { id: 122, name: 'JioHotstar' },
+    { id: 15, name: 'Hulu' },
+    { id: 258, name: 'Criterion' }
   ],
 
   COLLECTIONS: [

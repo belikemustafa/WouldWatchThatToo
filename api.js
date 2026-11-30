@@ -98,14 +98,21 @@ window.WWT_API = (() => {
       }
     }
 
+    const posterPath = item.poster_path || '';
+    const backdropPath = item.backdrop_path || '';
+
     return {
       ...item,
       media_type: mediaType,
       displayTitle: title,
       displayYear: year,
       releaseTimestamp: date ? Date.parse(date) || 0 : 0,
-      posterUrl: item.poster_path ? `${CFG.TMDB_IMG_BASE}w500${item.poster_path}` : '',
-      backdropUrl: item.backdrop_path ? `${CFG.TMDB_IMG_BASE}w1280${item.backdrop_path}` : '',
+      posterUrl: posterPath ? `${CFG.TMDB_IMG_BASE}w780${posterPath}` : '',
+      posterFallbackUrl: posterPath ? `${CFG.TMDB_IMG_BASE}w500${posterPath}` : '',
+      posterSrcSet: posterPath
+        ? `${CFG.TMDB_IMG_BASE}w500${posterPath} 500w, ${CFG.TMDB_IMG_BASE}w780${posterPath} 780w`
+        : '',
+      backdropUrl: backdropPath ? `${CFG.TMDB_IMG_BASE}w1280${backdropPath}` : '',
       voteCount,
       imdbScore,
       letterboxdScore,
@@ -115,26 +122,30 @@ window.WWT_API = (() => {
     };
   }
 
-  /* ---------- Proper Universal Sorter (Excludes Unrated on Rating Sorts) ---------- */
-  function sortAndSanitize(items, sortMode) {
+  /* ---------- Proper Universal Sorter ---------- */
+  function sortAndSanitize(items, sortMode, keepUnrated = false) {
     let list = [...items];
 
     if (sortMode === 'imdb.desc' || sortMode === 'imdb.asc') {
-      list = list.filter((i) => i.hasImdb);
-      return list.sort((a, b) =>
-        sortMode === 'imdb.desc'
+      if (!keepUnrated) list = list.filter((i) => i.hasImdb);
+      return list.sort((a, b) => {
+        if (a.hasImdb !== b.hasImdb) return Number(b.hasImdb) - Number(a.hasImdb);
+        if (!a.hasImdb && !b.hasImdb) return (b.popularity || 0) - (a.popularity || 0);
+        return sortMode === 'imdb.desc'
           ? b.imdbScore - a.imdbScore || b.voteCount - a.voteCount
-          : a.imdbScore - b.imdbScore || b.voteCount - a.voteCount
-      );
+          : a.imdbScore - b.imdbScore || b.voteCount - a.voteCount;
+      });
     }
 
     if (sortMode === 'letterboxd.desc' || sortMode === 'letterboxd.asc') {
-      list = list.filter((i) => i.hasLetterboxd);
-      return list.sort((a, b) =>
-        sortMode === 'letterboxd.desc'
+      if (!keepUnrated) list = list.filter((i) => i.hasLetterboxd);
+      return list.sort((a, b) => {
+        if (a.hasLetterboxd !== b.hasLetterboxd) return Number(b.hasLetterboxd) - Number(a.hasLetterboxd);
+        if (!a.hasLetterboxd && !b.hasLetterboxd) return (b.popularity || 0) - (a.popularity || 0);
+        return sortMode === 'letterboxd.desc'
           ? b.letterboxdScore - a.letterboxdScore || b.voteCount - a.voteCount
-          : a.letterboxdScore - b.letterboxdScore || b.voteCount - a.voteCount
-      );
+          : a.letterboxdScore - b.letterboxdScore || b.voteCount - a.voteCount;
+      });
     }
 
     if (sortMode === 'release.desc') {
@@ -156,8 +167,13 @@ window.WWT_API = (() => {
     return list.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
   }
 
-  /* ---------- TMDB Fetch ---------- */
-  async function tmdbFetch(path, params = {}, skipCache = false) {
+  /* ---------- TMDB Fetch (with AbortSignal, Timeout & Retry) ---------- */
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  async function tmdbFetch(path, params = {}, skipCache = false, signal = null) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const apiKey = getTmdbKey();
     if (!apiKey) throw new Error('NO_TMDB_KEY');
 
@@ -175,15 +191,41 @@ window.WWT_API = (() => {
       if (cached) return cached;
     }
 
-    const res = await fetch(url.toString());
-    if (!res.ok) throw new Error(`TMDB Error ${res.status}`);
-    const data = await res.json();
-    writeCache(cacheKey, data);
-    return data;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      const onOuterAbort = () => controller.abort();
+      signal?.addEventListener('abort', onOuterAbort, { once: true });
+
+      try {
+        const res = await fetch(url.toString(), { signal: controller.signal });
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onOuterAbort);
+
+        if (res.status === 429 || res.status >= 500) {
+          lastErr = new Error(`TMDB Error ${res.status}`);
+          if (attempt < 1) await sleep(350);
+          continue;
+        }
+        if (!res.ok) throw new Error(`TMDB Error ${res.status}`);
+        const data = await res.json();
+        writeCache(cacheKey, data);
+        return data;
+      } catch (err) {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onOuterAbort);
+        if (signal?.aborted) throw err;
+        lastErr = err;
+        if (attempt < 1) await sleep(300);
+      }
+    }
+    throw lastErr || new Error('Network request failed');
   }
 
-  async function fetchByIds(ids, mediaType = 'movie') {
-    const settled = await Promise.allSettled(ids.map((id) => tmdbFetch(`/${mediaType}/${id}`)));
+  async function fetchByIds(ids, mediaType = 'movie', signal = null) {
+    const settled = await Promise.allSettled(ids.map((id) => tmdbFetch(`/${mediaType}/${id}`, {}, false, signal)));
     return settled
       .filter((r) => r.status === 'fulfilled' && r.value?.id)
       .map((r) => enrichMediaItem(r.value, mediaType));
@@ -214,8 +256,8 @@ window.WWT_API = (() => {
     return enrichMediaItem(data, mediaType);
   }
 
-  async function searchMulti(query, page = 1) {
-    const data = await tmdbFetch('/search/multi', { query, page, include_adult: false });
+  async function searchMulti(query, page = 1, signal = null) {
+    const data = await tmdbFetch('/search/multi', { query, page, include_adult: false }, false, signal);
     const filtered = (data.results || [])
       .filter((i) => i.media_type === 'movie' || i.media_type === 'tv')
       .map((i) => enrichMediaItem(i));
@@ -234,8 +276,8 @@ window.WWT_API = (() => {
     return (data.results || []).slice(0, 7);
   }
 
-  /* ---------- Filter Studio Discovery with AND / OR Logic ---------- */
-  async function discoverWithFilters(filters, page = 1) {
+  /* ---------- Filter Studio Discovery with AND / OR Logic & Expanded Filters ---------- */
+  async function discoverWithFilters(filters, page = 1, signal = null) {
     const isRatingSort = ['imdb.desc', 'imdb.asc', 'letterboxd.desc', 'letterboxd.asc'].includes(filters.sort);
     const genreSep = filters.genreLogic === 'OR' ? '|' : ',';
     const castSep = filters.castLogic === 'OR' ? '|' : ',';
@@ -245,7 +287,7 @@ window.WWT_API = (() => {
     // Curated Prestige / Awards pools
     if (filters.awards && filters.awards !== 'all' && page === 1 && filters.format === 'movie') {
       const poolIds = CFG.PRESTIGE_IDS[filters.awards] || [];
-      let items = await fetchByIds(poolIds, 'movie');
+      let items = await fetchByIds(poolIds, 'movie', signal);
       items = applyLocalFilters(items, filters);
 
       if (filters.cast.length || filters.directors.length) {
@@ -274,9 +316,13 @@ window.WWT_API = (() => {
       return { results: sorted, total_pages: 1, total_results: sorted.length };
     }
 
-    const isTv = filters.format === 'tv';
+    const isTv = filters.format === 'tv' || filters.format === 'miniseries';
     const mediaType = isTv ? 'tv' : 'movie';
     const params = { page, include_adult: false };
+
+    if (filters.format === 'miniseries') {
+      params.with_type = '2'; // TMDB TV type 2 = Miniseries
+    }
 
     if (filters.sort === 'imdb.desc' || filters.sort === 'letterboxd.desc') {
       params.sort_by = 'vote_average.desc';
@@ -303,11 +349,12 @@ window.WWT_API = (() => {
     }
 
     // Format + Genre AND / OR handling
-    const mappedGenres = filters.genres.map((gId) => {
+    const mapGenreForType = (gId) => {
       if (!isTv) return gId;
       const found = CFG.GENRES.find((g) => g.id === gId);
       return found?.tvId || gId;
-    });
+    };
+    const mappedGenres = filters.genres.map(mapGenreForType);
 
     let postFilterOrGenres = false;
     if (filters.format === 'anime') {
@@ -329,6 +376,17 @@ window.WWT_API = (() => {
       params.with_genres = [...new Set(mappedGenres)].join(genreSep);
     }
 
+    // Mood & Vibe filter (TMDB keywords + smart genre fallback)
+    const selectedMoodObjs = (filters.moods || [])
+      .map((id) => CFG.MOODS.find((m) => m.id === id))
+      .filter(Boolean);
+    if (selectedMoodObjs.length) {
+      const kwIds = [...new Set(selectedMoodObjs.flatMap((m) => m.keywords || []))];
+      if (kwIds.length) {
+        params.with_keywords = kwIds.join(filters.moodLogic === 'AND' && selectedMoodObjs.length > 1 ? ',' : '|');
+      }
+    }
+
     if (filters.language) params.with_original_language = filters.language;
 
     const minTmdbFloor = Math.max(
@@ -340,12 +398,34 @@ window.WWT_API = (() => {
       params['vote_count.gte'] = Math.max(params['vote_count.gte'] || 0, 35);
     }
 
+    // Discovery Tier (Blockbusters / Hidden Gems / Critics' Cult)
+    if (filters.tier === 'blockbusters') {
+      params['vote_count.gte'] = Math.max(params['vote_count.gte'] || 0, isTv ? 900 : 2500);
+    } else if (filters.tier === 'hidden_gems') {
+      params['vote_average.gte'] = Math.max(Number(params['vote_average.gte'] || 0), 7.3).toFixed(1);
+      params['vote_count.gte'] = 45;
+      params['vote_count.lte'] = isTv ? 800 : 1400;
+    } else if (filters.tier === 'critics_cult') {
+      params['vote_average.gte'] = Math.max(Number(params['vote_average.gte'] || 0), 7.8).toFixed(1);
+      params['vote_count.gte'] = Math.max(params['vote_count.gte'] || 0, 300);
+    }
+
+    // Content Certification (Movies)
+    if (!isTv && filters.certification && filters.certification !== 'all') {
+      params.certification_country = 'US';
+      if (filters.certification === 'R') {
+        params.certification = 'R';
+      } else {
+        params['certification.lte'] = filters.certification;
+      }
+    }
+
     // Cast & Directors with AND / OR
     if (!isTv) {
       if (filters.cast.length) params.with_cast = filters.cast.map((p) => p.id).join(castSep);
       if (filters.directors.length) params.with_crew = filters.directors.map((p) => p.id).join(dirSep);
     } else if (filters.cast.length || filters.directors.length) {
-      const tvList = await resolveTvByPeople(filters);
+      const tvList = await resolveTvByPeople(filters, signal);
       const filtered = applyLocalFilters(tvList, filters);
       const sorted = sortAndSanitize(filtered, filters.sort);
       return { results: sorted, total_pages: 1, total_results: sorted.length };
@@ -361,18 +441,29 @@ window.WWT_API = (() => {
     if (filters.yearFrom) params[isTv ? 'first_air_date.gte' : 'primary_release_date.gte'] = `${filters.yearFrom}-01-01`;
     if (filters.yearTo) params[isTv ? 'first_air_date.lte' : 'primary_release_date.lte'] = `${filters.yearTo}-12-31`;
 
-    // Runtime & Streaming
+    // Runtime & Streaming (Region-aware!)
     if (filters.maxRuntime && filters.maxRuntime < 240) params['with_runtime.lte'] = filters.maxRuntime;
     if (filters.providers.length) {
       params.with_watch_providers = filters.providers.join('|');
-      params.watch_region = 'US';
+      params.watch_region = filters.watchRegion || 'US';
     }
 
-    let data = await tmdbFetch(`/discover/${mediaType}`, params);
+    let data = await tmdbFetch(`/discover/${mediaType}`, params, false, signal);
+
+    // Graceful fallback if strict mood keywords returned very few titles: broaden using mood genres
+    if (selectedMoodObjs.length && (data.results || []).length < 4 && params.with_keywords) {
+      const fallbackParams = { ...params };
+      delete fallbackParams.with_keywords;
+      const moodGenres = [...new Set(selectedMoodObjs.flatMap((m) => m.genres || []).map(mapGenreForType))];
+      if (moodGenres.length && !fallbackParams.with_genres) {
+        fallbackParams.with_genres = moodGenres.join('|');
+      }
+      data = await tmdbFetch(`/discover/${mediaType}`, fallbackParams, false, signal);
+    }
 
     if (isRatingSort && (data.results || []).length < 5 && (params['vote_count.gte'] || 0) > 25) {
       params['vote_count.gte'] = 25;
-      data = await tmdbFetch(`/discover/${mediaType}`, params);
+      data = await tmdbFetch(`/discover/${mediaType}`, params, false, signal);
     }
 
     let results = (data.results || []).map((i) => enrichMediaItem(i, mediaType));
@@ -392,10 +483,10 @@ window.WWT_API = (() => {
     };
   }
 
-  async function resolveTvByPeople(filters) {
+  async function resolveTvByPeople(filters, signal = null) {
     const fetchSet = async (people, roleKey) => {
       if (!people.length) return null;
-      const responses = await Promise.all(people.slice(0, 4).map((p) => tmdbFetch(`/person/${p.id}/tv_credits`)));
+      const responses = await Promise.all(people.slice(0, 4).map((p) => tmdbFetch(`/person/${p.id}/tv_credits`, {}, false, signal)));
       const maps = responses.map((r) => {
         const m = new Map();
         (r[roleKey] || []).forEach((show) => m.set(show.id, show));
@@ -434,16 +525,28 @@ window.WWT_API = (() => {
       if (filters.minImdb > 0 && (!item.hasImdb || item.imdbScore < filters.minImdb)) return false;
       if (filters.minLetterboxd > 0 && (!item.hasLetterboxd || item.letterboxdScore < filters.minLetterboxd)) return false;
       if (filters.language && item.original_language !== filters.language) return false;
-      if (filters.yearFrom && Number(item.displayYear) < Number(filters.yearFrom)) return false;
-      if (filters.yearTo && Number(item.displayYear) > Number(filters.yearTo)) return false;
+      const yearNum = Number(item.displayYear);
+      if (filters.yearFrom && yearNum > 0 && yearNum < Number(filters.yearFrom)) return false;
+      if (filters.yearTo && yearNum > 0 && yearNum > Number(filters.yearTo)) return false;
       if (filters.genres.length && (item.genres || item.genre_ids)) {
         const ids = item.genres ? item.genres.map((g) => g.id) : item.genre_ids;
+        const isTvItem = item.media_type === 'tv';
+        const matchGenre = (gId) => {
+          if (ids.includes(gId)) return true;
+          if (isTvItem) {
+            const mapped = CFG.GENRES.find((g) => g.id === gId)?.tvId;
+            if (mapped && ids.includes(mapped)) return true;
+          }
+          return false;
+        };
         const ok =
           filters.genreLogic === 'OR'
-            ? filters.genres.some((gId) => ids.includes(gId))
-            : filters.genres.every((gId) => ids.includes(gId));
+            ? filters.genres.some(matchGenre)
+            : filters.genres.every(matchGenre);
         if (!ok) return false;
       }
+      if (filters.tier === 'hidden_gems' && item.voteCount > 1600) return false;
+      if (filters.tier === 'blockbusters' && item.voteCount < 900) return false;
       return true;
     });
   }
