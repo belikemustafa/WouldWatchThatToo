@@ -59,6 +59,188 @@
 
   const $ = (id) => document.getElementById(id);
 
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color', 'hidden', 'image'
+  ]);
+
+  function isTextInput(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      return !NON_TEXT_INPUT_TYPES.has(type);
+    }
+    return false;
+  }
+
+  function isTextInputActive() {
+    return isTextInput(document.activeElement);
+  }
+
+  function safeFocus(el) {
+    if (!el || typeof el.focus !== 'function') return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
+    }
+  }
+
+  function blurIfInside(container) {
+    if (!container) return;
+    const active = document.activeElement;
+    if (active && container.contains(active) && typeof active.blur === 'function') {
+      active.blur();
+    }
+  }
+
+  function scrollWindowInstant(top) {
+    const html = document.documentElement;
+    const prev = html.style.scrollBehavior;
+    html.style.scrollBehavior = 'auto';
+    window.scrollTo(0, Math.max(0, top));
+    html.style.scrollBehavior = prev;
+  }
+
+  function syncBodyOverlayLock() {
+    const anyModal =
+      !$('detailModal')?.classList.contains('hidden') ||
+      !$('trailerModal')?.classList.contains('hidden') ||
+      !$('authModal')?.classList.contains('hidden') ||
+      !$('settingsDrawer')?.classList.contains('hidden');
+    document.body.classList.toggle('modal-open', anyModal);
+  }
+
+  let kbSavedScrollY = null;
+  let kbRestoreTimer = null;
+
+  function cancelPendingScrollRestore() {
+    clearTimeout(kbRestoreTimer);
+    kbRestoreTimer = null;
+    kbSavedScrollY = null;
+  }
+
+  function initMobileKeyboardStability() {
+    const root = document.documentElement;
+    let stableWidth = window.innerWidth;
+    let stableHeight = window.innerHeight;
+
+    const lockStableVh = () => {
+      stableWidth = window.innerWidth;
+      stableHeight = window.innerHeight;
+      root.style.setProperty('--stable-vh', `${stableHeight * 0.01}px`);
+    };
+
+    const setKeyboardInset = (px) => {
+      root.style.setProperty('--kb-inset', `${Math.max(0, Math.round(px))}px`);
+    };
+
+    lockStableVh();
+
+    const onViewportWidthChange = () => {
+      const currentWidth = window.innerWidth;
+      if (Math.abs(currentWidth - stableWidth) > 1) {
+        lockStableVh();
+        if (!isTextInputActive()) setKeyboardInset(0);
+      }
+    };
+
+    window.addEventListener('resize', onViewportWidthChange, { passive: true });
+    window.addEventListener(
+      'orientationchange',
+      () => {
+        setTimeout(() => {
+          if (!isTextInputActive()) {
+            lockStableVh();
+            setKeyboardInset(0);
+          }
+        }, 250);
+      },
+      { passive: true }
+    );
+
+    const isMobileTouch = () =>
+      isMobileViewport() || window.matchMedia('(pointer: coarse)').matches;
+
+    const isInsideFixedOverlay = (el) =>
+      Boolean(
+        (isMobileViewport() && el?.closest('.filter-panel')) ||
+          el?.closest('.modal-dialog') ||
+          el?.closest('.settings-panel') ||
+          (document.body.classList.contains('mobile-search-open') && el?.closest('.search-bar-section'))
+      );
+
+    document.addEventListener(
+      'focusin',
+      (e) => {
+        if (!isTextInput(e.target) || !isMobileTouch()) return;
+        clearTimeout(kbRestoreTimer);
+        kbRestoreTimer = null;
+        if (kbSavedScrollY === null) {
+          kbSavedScrollY = window.scrollY;
+        }
+        document.body.classList.add('keyboard-open');
+
+        if (isInsideFixedOverlay(e.target)) {
+          const anchorY = kbSavedScrollY;
+          const pinBackground = () => {
+            if (kbSavedScrollY !== null && Math.abs(window.scrollY - anchorY) > 2) {
+              scrollWindowInstant(anchorY);
+            }
+          };
+          requestAnimationFrame(pinBackground);
+          setTimeout(pinBackground, 80);
+          setTimeout(pinBackground, 200);
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      'focusout',
+      (e) => {
+        if (!isTextInput(e.target) || !isMobileTouch()) return;
+        clearTimeout(kbRestoreTimer);
+        kbRestoreTimer = setTimeout(() => {
+          if (isTextInputActive()) return;
+          document.body.classList.remove('keyboard-open');
+          setKeyboardInset(0);
+          if (kbSavedScrollY !== null) {
+            const targetY = kbSavedScrollY;
+            kbSavedScrollY = null;
+            if (Math.abs(window.scrollY - targetY) > 2 || window.scrollX !== 0) {
+              scrollWindowInstant(targetY);
+            }
+          }
+        }, 120);
+      },
+      true
+    );
+
+    if (window.visualViewport) {
+      const vv = window.visualViewport;
+      const syncVisualViewport = () => {
+        if (!isMobileTouch() || !isTextInputActive()) {
+          setKeyboardInset(0);
+          return;
+        }
+        const inset = stableHeight - vv.height - vv.offsetTop;
+        setKeyboardInset(inset > 80 ? inset : 0);
+
+        if (kbSavedScrollY !== null && isInsideFixedOverlay(document.activeElement)) {
+          if (Math.abs(window.scrollY - kbSavedScrollY) > 2) {
+            scrollWindowInstant(kbSavedScrollY);
+          }
+        }
+      };
+
+      vv.addEventListener('resize', syncVisualViewport, { passive: true });
+      vv.addEventListener('scroll', syncVisualViewport, { passive: true });
+    }
+  }
+
   function readUsers() {
     try {
       const parsed = JSON.parse(localStorage.getItem(CFG.STORAGE_KEYS.USERS) || '{}');
@@ -70,6 +252,7 @@
 
   /* ---------- Init ---------- */
   document.addEventListener('DOMContentLoaded', () => {
+    initMobileKeyboardStability();
     applySavedAppearance();
     renderSettingsControls();
     renderFilterControls();
@@ -131,10 +314,13 @@
     closeMobileSearch();
     renderSettingsControls();
     $('settingsDrawer').classList.remove('hidden');
+    syncBodyOverlayLock();
   }
 
   function closeSettings() {
+    blurIfInside($('settingsDrawer'));
     $('settingsDrawer').classList.add('hidden');
+    syncBodyOverlayLock();
   }
 
   /* ---------- Mobile Search Overlay (Hidden on phone until Search is pressed) ---------- */
@@ -149,17 +335,15 @@
     document.querySelectorAll('.dock-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.mobileNav === 'search');
     });
-    setTimeout(() => {
-      const input = $('conciergeInput');
-      if (input) {
-        input.focus();
-        input.select();
-      }
-    }, 60);
+    const input = $('conciergeInput');
+    if (input) {
+      safeFocus(input);
+    }
   }
 
   function closeMobileSearch() {
     if (!document.body.classList.contains('mobile-search-open')) return;
+    blurIfInside($('searchBarSection'));
     document.body.classList.remove('mobile-search-open');
     $('mobileSearchBackdrop')?.classList.add('hidden');
     document.querySelectorAll('.dock-btn').forEach((b) => {
@@ -170,6 +354,7 @@
   /* ---------- Navigation (Desktop + Mobile Dock) ---------- */
   function switchView(viewName, { skipAutoDiscover = false } = {}) {
     state.view = viewName;
+    cancelPendingScrollRestore();
     closeAllPopovers();
     closeMobileSearch();
     document.querySelectorAll('.view-section').forEach((el) => el.classList.remove('active'));
@@ -192,8 +377,10 @@
         anyOpen = true;
         return;
       }
+      const closingPanel = box.querySelector('.filter-panel');
+      blurIfInside(closingPanel);
       box.classList.remove('open');
-      box.querySelector('.filter-panel')?.classList.add('hidden');
+      closingPanel?.classList.add('hidden');
       box.querySelector('.filter-trigger')?.setAttribute('aria-expanded', 'false');
     });
 
@@ -793,10 +980,17 @@
   }
 
   /* ---------- Detail Modal & Screening Room ---------- */
+  function closeDetailModal() {
+    blurIfInside($('detailModal'));
+    $('detailModal').classList.add('hidden');
+    syncBodyOverlayLock();
+  }
+
   async function openDetailModal(mediaType, id) {
     const modal = $('detailModal');
     const body = $('detailModalBody');
     modal.classList.remove('hidden');
+    syncBodyOverlayLock();
     body.innerHTML = `<div class="empty-state" style="border:none;">Retrieving dossier…</div>`;
 
     try {
@@ -925,11 +1119,14 @@
     select.onchange = () => mountVideo(select.value);
     mountVideo(videos[0].key);
     modal.classList.remove('hidden');
+    syncBodyOverlayLock();
   }
 
   function closeTrailerTheater() {
+    blurIfInside($('trailerModal'));
     $('trailerStage').innerHTML = '';
     $('trailerModal').classList.add('hidden');
+    syncBodyOverlayLock();
   }
 
   /* ---------- Watchlist ---------- */
@@ -1046,12 +1243,19 @@
       .join('');
   }
 
+  function closeAuthModal() {
+    blurIfInside($('authModal'));
+    $('authModal').classList.add('hidden');
+    syncBodyOverlayLock();
+  }
+
   function openAuthModal(mode = 'login') {
     state.authMode = mode;
     $('authErrorText').classList.add('hidden');
     $('authForm').reset();
     updateAuthUI();
     $('authModal').classList.remove('hidden');
+    syncBodyOverlayLock();
   }
 
   function updateAuthUI() {
@@ -1135,7 +1339,7 @@
       showToast(`Signed in as @${username}`);
     }
 
-    $('authModal').classList.add('hidden');
+    closeAuthModal();
     updateAuthUI();
     if (state.view === 'watchlist') renderWatchlistView();
   }
@@ -1155,7 +1359,7 @@
             else openMobileSearch();
           } else {
             window.scrollTo({ top: 0, behavior: 'smooth' });
-            setTimeout(() => $('conciergeInput')?.focus(), 220);
+            setTimeout(() => safeFocus($('conciergeInput')), 220);
           }
           return;
         }
@@ -1272,9 +1476,16 @@
       setTimeout(() => syncShelfArrows(row), 360);
     });
 
+    let lastResizeWidth = window.innerWidth;
     window.addEventListener('resize', () => {
-      if (!isMobileViewport()) closeMobileSearch();
-      document.querySelectorAll('.collection-row').forEach(syncShelfArrows);
+      const currentWidth = window.innerWidth;
+      const widthChanged = Math.abs(currentWidth - lastResizeWidth) > 1;
+      if (!widthChanged && isTextInputActive()) return;
+      if (widthChanged) {
+        lastResizeWidth = currentWidth;
+        if (!isMobileViewport()) closeMobileSearch();
+        document.querySelectorAll('.collection-row').forEach(syncShelfArrows);
+      }
     });
 
     // Subtle Pointer Specular Sheen on Cards (Desktop)
@@ -1305,7 +1516,7 @@
       $('conciergeInput').value = '';
       $('clearSearchBtn').classList.add('hidden');
       searchInputWrap?.classList.remove('has-text');
-      $('conciergeInput').focus();
+      safeFocus($('conciergeInput'));
     });
 
     // Delegated Card & Hero Actions
@@ -1746,9 +1957,9 @@
     });
 
     // Modals Close
-    $('closeDetailModalBtn').addEventListener('click', () => $('detailModal').classList.add('hidden'));
+    $('closeDetailModalBtn').addEventListener('click', closeDetailModal);
     $('detailModal').addEventListener('click', (e) => {
-      if (e.target === $('detailModal')) $('detailModal').classList.add('hidden');
+      if (e.target === $('detailModal')) closeDetailModal();
     });
     $('closeTrailerModalBtn').addEventListener('click', closeTrailerTheater);
     $('trailerModal').addEventListener('click', (e) => {
@@ -1759,9 +1970,9 @@
     $('headerLoginBtn').addEventListener('click', () => openAuthModal('login'));
     $('headerSignupBtn').addEventListener('click', () => openAuthModal('signup'));
     $('memberProfileBtn').addEventListener('click', () => openAuthModal('login'));
-    $('closeAuthModalBtn').addEventListener('click', () => $('authModal').classList.add('hidden'));
+    $('closeAuthModalBtn').addEventListener('click', closeAuthModal);
     $('authModal').addEventListener('click', (e) => {
-      if (e.target === $('authModal')) $('authModal').classList.add('hidden');
+      if (e.target === $('authModal')) closeAuthModal();
     });
     document.querySelectorAll('.auth-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
@@ -1774,7 +1985,7 @@
     $('logoutBtn').addEventListener('click', () => {
       state.activeUser = null;
       localStorage.removeItem(CFG.STORAGE_KEYS.ACTIVE_USER);
-      $('authModal').classList.add('hidden');
+      closeAuthModal();
       updateAuthUI();
       showToast('Signed out.');
       if (state.view === 'watchlist') renderWatchlistView();
@@ -1790,7 +2001,7 @@
         if (isMobileViewport()) {
           openMobileSearch();
         } else {
-          $('conciergeInput')?.focus();
+          safeFocus($('conciergeInput'));
           $('conciergeInput')?.select();
         }
         return;
@@ -1817,8 +2028,8 @@
         closeAllPopovers();
         closeMobileSearch();
         closeTrailerTheater();
-        $('detailModal').classList.add('hidden');
-        $('authModal').classList.add('hidden');
+        closeDetailModal();
+        closeAuthModal();
         closeSettings();
       }
     });
