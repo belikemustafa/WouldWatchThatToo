@@ -1023,18 +1023,27 @@
           />`
         : `<div class="poster-placeholder detail-poster">${safeTitle}</div>`;
 
+      const safeBannerArt =
+        typeof bannerArt === 'string' && /^https:\/\/image\.tmdb\.org\/t\/p\/[A-Za-z0-9_/.%-]+$/.test(bannerArt)
+          ? bannerArt
+          : '';
+      const safeImdbId =
+        typeof d.external_ids?.imdb_id === 'string' && /^tt\d{5,12}$/.test(d.external_ids.imdb_id)
+          ? d.external_ids.imdb_id
+          : '';
+
       body.innerHTML = `
-        <div class="detail-banner" ${bannerArt ? `style="background-image:url('${bannerArt}')"` : ''}></div>
+        <div class="detail-banner" ${safeBannerArt ? `style="background-image:url('${escapeHtml(safeBannerArt)}')"` : ''}></div>
         <div class="detail-content">
           ${detailPosterMarkup}
           <div>
-            <p class="eyebrow">${mediaType === 'tv' ? 'TELEVISION SERIES' : 'FEATURE FILM'} · ${d.displayYear} · ${runtime}</p>
+            <p class="eyebrow">${mediaType === 'tv' ? 'TELEVISION SERIES' : 'FEATURE FILM'} · ${escapeHtml(d.displayYear)} · ${escapeHtml(runtime)}</p>
             <h2 class="detail-title" id="detailTitle">${safeTitle}</h2>
             <div class="detail-meta-line">${escapeHtml(genres || 'Cinema')}</div>
 
             <div class="detail-badges-row">
-              ${d.hasImdb ? `<span class="rating-pill rating-imdb" id="detailImdbPill">IMDb ${d.imdbScore}/10</span>` : ''}
-              ${d.hasLetterboxd ? `<span class="rating-pill rating-lb" id="detailLbPill">${SVG_LB_DOTS} ${d.letterboxdScore}/5</span>` : ''}
+              ${d.hasImdb ? `<span class="rating-pill rating-imdb" id="detailImdbPill">IMDb ${escapeHtml(d.imdbScore)}/10</span>` : ''}
+              ${d.hasLetterboxd ? `<span class="rating-pill rating-lb" id="detailLbPill">${SVG_LB_DOTS} ${escapeHtml(d.letterboxdScore)}/5</span>` : ''}
               ${
                 d.awardBadge
                   ? `<span class="award-badge" id="detailAwardBadge">${SVG_LAUREL} ${escapeHtml(d.awardBadge)}</span>`
@@ -1057,8 +1066,8 @@
               }
               <button class="btn-outline" id="detailWatchlistBtn">${saved ? '✓ In Watchlist' : '+ Watchlist'}</button>
               ${
-                d.external_ids?.imdb_id
-                  ? `<a class="btn-ghost" target="_blank" rel="noopener noreferrer" href="https://www.imdb.com/title/${d.external_ids.imdb_id}/">IMDb ↗</a>`
+                safeImdbId
+                  ? `<a class="btn-ghost" target="_blank" rel="noopener noreferrer" href="https://www.imdb.com/title/${encodeURIComponent(safeImdbId)}/">IMDb ↗</a>`
                   : ''
               }
               <a class="btn-ghost" target="_blank" rel="noopener noreferrer" href="https://letterboxd.com/search/${encodeURIComponent(d.displayTitle)}/">Letterboxd ↗</a>
@@ -1077,8 +1086,10 @@
       if (API.getGeminiKey()) {
         API.verifyTitlePrestige(d.displayTitle, d.displayYear, mediaType).then((verified) => {
           if (!verified) return;
-          if (verified.imdb && $('detailImdbPill')) $('detailImdbPill').textContent = `IMDb ${verified.imdb}/10 ✓`;
-          if (verified.letterboxd && $('detailLbPill')) $('detailLbPill').innerHTML = `${SVG_LB_DOTS} ${verified.letterboxd}/5 ✓`;
+          if (verified.imdb && $('detailImdbPill')) $('detailImdbPill').textContent = `IMDb ${String(verified.imdb)}/10 ✓`;
+          if (verified.letterboxd && $('detailLbPill')) {
+            $('detailLbPill').innerHTML = `${SVG_LB_DOTS} ${escapeHtml(verified.letterboxd)}/5 ✓`;
+          }
           if (verified.awardsSummary && $('detailAwardBadge')) {
             $('detailAwardBadge').innerHTML = `${SVG_LAUREL} ${escapeHtml(verified.awardsSummary)}`;
             $('detailAwardBadge').classList.remove('hidden');
@@ -1103,7 +1114,7 @@
       select.classList.remove('hidden');
       select.innerHTML = videos
         .slice(0, 6)
-        .map((v, idx) => `<option value="${v.key}">${escapeHtml(v.name || `Trailer ${idx + 1}`)}</option>`)
+        .map((v, idx) => `<option value="${escapeHtml(v.key)}">${escapeHtml(v.name || `Trailer ${idx + 1}`)}</option>`)
         .join('');
     } else {
       select.classList.add('hidden');
@@ -1234,13 +1245,43 @@
     attachPosterListeners(grid);
   }
 
-  /* ---------- Member Auth (Log In / Sign Up) ---------- */
+  /* ---------- Member Auth (PBKDF2-SHA256 with Per-User Salt + Legacy Migration) ---------- */
   async function sha256(text) {
     const buf = new TextEncoder().encode(text);
     const hash = await crypto.subtle.digest('SHA-256', buf);
     return Array.from(new Uint8Array(hash))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
+  }
+
+  function toHex(bytes) {
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function fromHex(hex) {
+    const clean = String(hex || '');
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
+
+  async function hashPasswordPbkdf2(password, saltHex = null) {
+    const salt = saltHex ? fromHex(saltHex) : crypto.getRandomValues(new Uint8Array(16));
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const derived = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    );
+    return { salt: toHex(salt), hash: toHex(new Uint8Array(derived)), kdf: 'pbkdf2-sha256-100k' };
   }
 
   function closeAuthModal() {
@@ -1309,7 +1350,6 @@
     }
 
     const users = readUsers();
-    const hashed = await sha256(`${username}::wwt_archive_salt::${password}`);
 
     if (state.authMode === 'signup') {
       if (password !== $('authConfirmPassword').value) {
@@ -1323,13 +1363,37 @@
         return;
       }
       const displayName = $('authDisplayName').value.trim() || username;
-      users[username] = { hash: hashed, displayName, createdAt: Date.now() };
+      const derived = await hashPasswordPbkdf2(password);
+      users[username] = {
+        hash: derived.hash,
+        salt: derived.salt,
+        kdf: derived.kdf,
+        displayName,
+        createdAt: Date.now()
+      };
       localStorage.setItem(CFG.STORAGE_KEYS.USERS, JSON.stringify(users));
       state.activeUser = username;
       localStorage.setItem(CFG.STORAGE_KEYS.ACTIVE_USER, username);
       showToast(`Welcome, ${displayName}!`);
     } else {
-      if (!users[username] || users[username].hash !== hashed) {
+      const record = users[username];
+      let valid = false;
+      if (record) {
+        if (record.kdf === 'pbkdf2-sha256-100k' && record.salt) {
+          const check = await hashPasswordPbkdf2(password, record.salt);
+          valid = check.hash === record.hash;
+        } else {
+          // Seamless backwards-compatible verification & upgrade for legacy SHA-256 accounts
+          const legacyHash = await sha256(`${username}::wwt_archive_salt::${password}`);
+          if (legacyHash === record.hash) {
+            valid = true;
+            const upgraded = await hashPasswordPbkdf2(password);
+            users[username] = { ...record, hash: upgraded.hash, salt: upgraded.salt, kdf: upgraded.kdf };
+            localStorage.setItem(CFG.STORAGE_KEYS.USERS, JSON.stringify(users));
+          }
+        }
+      }
+      if (!valid) {
         errEl.textContent = 'Incorrect username or password.';
         errEl.classList.remove('hidden');
         return;

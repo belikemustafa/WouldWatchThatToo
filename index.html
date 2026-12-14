@@ -8,10 +8,11 @@
   <title>Would Watch That — Curated Cinema &amp; Series Archive</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet" referrerpolicy="no-referrer" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <a href="#mainShell" class="skip-link">Skip to content</a>
   <!-- Ambient Cinema Glow -->
   <div class="ambient-vignette" id="ambientVignette" aria-hidden="true"></div>
 
@@ -77,7 +78,7 @@
   <div class="mobile-search-backdrop hidden" id="mobileSearchBackdrop"></div>
 
   <!-- Main Content -->
-  <main class="main-shell">
+  <main id="mainShell" class="main-shell">
     <!-- Minimalistic Search Bar (Desktop inline · Mobile hidden until Search is pressed) -->
     <section class="search-bar-section" id="searchBarSection" aria-label="Search Cinema Archive">
       <div class="mobile-search-head">
@@ -684,10 +685,10 @@
 
         <div class="settings-group">
           <h3>API Configuration</h3>
-          <p class="helper-note">TMDB key is pre-configured. Enter custom keys here to override privately in your browser.</p>
+          <p class="helper-note">TMDB requests are routed securely through the server proxy by default. Enter a personal key here only to override locally in your browser.</p>
           <label class="field-row">
-            <span>TMDB v3 API Key Override</span>
-            <input type="password" id="tmdbKeyInput" placeholder="Leave blank for built-in key" autocomplete="off" />
+            <span>TMDB v3 API Key Override (Optional)</span>
+            <input type="password" id="tmdbKeyInput" placeholder="Leave blank to use server proxy" autocomplete="off" />
           </label>
           <label class="field-row">
             <span>Google Gemini API Key (Optional — AI Discover &amp; Verified Ratings)</span>

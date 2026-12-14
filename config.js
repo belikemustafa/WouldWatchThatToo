@@ -3,8 +3,9 @@
    ========================================================================== */
 
 window.WWT_CONFIG = {
-  // Built-in TMDB v3 key (users can still override privately in Studio Settings)
-  DEFAULT_TMDB_API_KEY: ['1114624b', 'a1ff0591', '94414aa9', 'b0dcf9dd'].join(''),
+  // Server-side Cloudflare Pages Function proxy keeps TMDB_API_KEY private
+  TMDB_PROXY_BASE: '/api/tmdb',
+  DEFAULT_TMDB_API_KEY: '',
   DEFAULT_GEMINI_API_KEY: '',
   GEMINI_MODEL: 'gemini-2.5-flash',
 
