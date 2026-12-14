@@ -7,11 +7,12 @@ window.WWT_API = (() => {
   const memCache = new Map();
 
   function getTmdbKey() {
-    return (
-      localStorage.getItem(CFG.STORAGE_KEYS.TMDB_KEY)?.trim() ||
-      CFG.DEFAULT_TMDB_API_KEY?.trim() ||
-      ''
-    );
+    const stored = (localStorage.getItem(CFG.STORAGE_KEYS.TMDB_KEY) || '').trim();
+    if (/^1114624b/i.test(stored) && stored.length === 32) {
+      localStorage.removeItem(CFG.STORAGE_KEYS.TMDB_KEY);
+      return '';
+    }
+    return stored || (CFG.DEFAULT_TMDB_API_KEY || '').trim() || '';
   }
 
   function getGeminiKey() {
@@ -23,7 +24,7 @@ window.WWT_API = (() => {
   }
 
   function hasTmdbKey() {
-    return Boolean(getTmdbKey());
+    return Boolean(getTmdbKey() || CFG.TMDB_PROXY_BASE);
   }
 
   /* ---------- Cache ---------- */
@@ -175,17 +176,23 @@ window.WWT_API = (() => {
   async function tmdbFetch(path, params = {}, skipCache = false, signal = null) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const apiKey = getTmdbKey();
-    if (!apiKey) throw new Error('NO_TMDB_KEY');
+    const useProxy = !apiKey && Boolean(CFG.TMDB_PROXY_BASE);
+    if (!apiKey && !useProxy) throw new Error('NO_TMDB_KEY');
 
-    const url = new URL(`${CFG.TMDB_BASE_URL}${path}`);
-    url.searchParams.set('api_key', apiKey);
+    const normalizedPath = String(path || '').startsWith('/') ? path : `/${path}`;
+    const url = useProxy
+      ? new URL(`${CFG.TMDB_PROXY_BASE}${normalizedPath}`, window.location.origin)
+      : new URL(`${CFG.TMDB_BASE_URL}${normalizedPath}`);
+    if (!useProxy) {
+      url.searchParams.set('api_key', apiKey);
+    }
     url.searchParams.set('language', 'en-US');
 
     Object.entries(params).forEach(([k, v]) => {
       if (v !== '' && v !== null && v !== undefined) url.searchParams.set(k, String(v));
     });
 
-    const cacheKey = `${path}?${url.searchParams.toString().replace(apiKey, 'KEY')}`;
+    const cacheKey = `${normalizedPath}?${url.searchParams.toString().replace(apiKey || '__NOKEY__', 'KEY')}`;
     if (!skipCache) {
       const cached = readCache(cacheKey);
       if (cached) return cached;
@@ -622,17 +629,22 @@ Return ONLY JSON: {"imdb": number|null, "letterboxd": number|null, "awardsSummar
   }
 
   /* ---------- Error-153-Free YouTube Trailer Builder ---------- */
+  const YOUTUBE_KEY_RE = /^[A-Za-z0-9_-]{6,20}$/;
+
   function extractYouTubeVideos(details) {
     const list = details?.videos?.results || [];
-    const yt = list.filter((v) => v.site === 'YouTube' && v.key);
+    const yt = list.filter((v) => v.site === 'YouTube' && typeof v.key === 'string' && YOUTUBE_KEY_RE.test(v.key));
     const rank = (v) => (v.type === 'Trailer' && v.official ? 0 : v.type === 'Trailer' ? 1 : v.type === 'Teaser' ? 2 : 3);
     return yt.sort((a, b) => rank(a) - rank(b));
   }
 
   function buildSafeTrailerIframe(youtubeKey, title) {
+    const safeKey = typeof youtubeKey === 'string' && YOUTUBE_KEY_RE.test(youtubeKey) ? youtubeKey : '';
     const iframe = document.createElement('iframe');
-    iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeKey)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`;
-    iframe.title = `${title} — Official Trailer`;
+    iframe.src = safeKey
+      ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(safeKey)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`
+      : 'about:blank';
+    iframe.title = `${String(title || 'Trailer')} — Official Trailer`;
     iframe.referrerPolicy = 'strict-origin-when-cross-origin';
     iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
     iframe.allowFullscreen = true;
