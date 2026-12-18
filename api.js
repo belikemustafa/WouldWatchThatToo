@@ -89,8 +89,9 @@ window.WWT_API = (() => {
 
       if (letterboxdScore === null) {
         const genreIds = item.genre_ids || (item.genres || []).map((g) => g.id);
+        const hasKnownAward = Object.hasOwn(CFG.KNOWN_AWARDS, item.id);
         const prestigeLift =
-          (CFG.KNOWN_AWARDS[item.id] ? 0.22 : 0) +
+          (hasKnownAward ? 0.22 : 0) +
           (item.original_language && item.original_language !== 'en' ? 0.14 : 0) +
           (genreIds.includes(18) || genreIds.includes(9648) || genreIds.includes(36) ? 0.08 : 0) -
           (genreIds.includes(28) && rawVote < 7.2 ? 0.12 : 0);
@@ -119,7 +120,11 @@ window.WWT_API = (() => {
       letterboxdScore,
       hasImdb: typeof imdbScore === 'number' && imdbScore > 0,
       hasLetterboxd: typeof letterboxdScore === 'number' && letterboxdScore > 0,
-      awardBadge: verifiedCache?.awardsSummary || item.awardBadge || CFG.KNOWN_AWARDS[item.id] || ''
+      awardBadge:
+        verifiedCache?.awardsSummary ||
+        item.awardBadge ||
+        (Object.hasOwn(CFG.KNOWN_AWARDS, item.id) ? CFG.KNOWN_AWARDS[item.id] : '') ||
+        ''
     };
   }
 
@@ -293,7 +298,7 @@ window.WWT_API = (() => {
 
     // Curated Prestige / Awards pools
     if (filters.awards && filters.awards !== 'all' && page === 1 && filters.format === 'movie') {
-      const poolIds = CFG.PRESTIGE_IDS[filters.awards] || [];
+      const poolIds = Object.hasOwn(CFG.PRESTIGE_IDS, filters.awards) ? CFG.PRESTIGE_IDS[filters.awards] : [];
       let items = await fetchByIds(poolIds, 'movie', signal);
       items = applyLocalFilters(items, filters);
 
@@ -559,6 +564,26 @@ window.WWT_API = (() => {
   }
 
   /* ---------- Google Gemini Search Grounding ---------- */
+  function parseOutermostJson(text) {
+    const s = String(text || '');
+    const candidates = [];
+    const objStart = s.indexOf('{');
+    const objEnd = s.lastIndexOf('}');
+    if (objStart !== -1 && objEnd > objStart) candidates.push([objStart, objEnd]);
+    const arrStart = s.indexOf('[');
+    const arrEnd = s.lastIndexOf(']');
+    if (arrStart !== -1 && arrEnd > arrStart) candidates.push([arrStart, arrEnd]);
+    candidates.sort((a, b) => a[0] - b[0]);
+    for (const [start, end] of candidates) {
+      try {
+        return JSON.parse(s.slice(start, end + 1));
+      } catch {
+        // try next delimiter block
+      }
+    }
+    return null;
+  }
+
   async function geminiGroundedJson(promptText, cacheKey) {
     const geminiKey = getGeminiKey();
     if (!geminiKey) return null;
@@ -582,16 +607,10 @@ window.WWT_API = (() => {
     if (!res.ok) return null;
     const payload = await res.json();
     const rawText = payload?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n') || '';
-    const jsonMatch = rawText.match(/\{[\s\S]*\}|\[[\s\S]*\]/);
-    if (!jsonMatch) return null;
-
-    try {
-      const parsed = JSON.parse(jsonMatch[0]);
-      if (cacheKey) writeCache(cacheKey, parsed);
-      return parsed;
-    } catch {
-      return null;
-    }
+    const parsed = parseOutermostJson(rawText);
+    if (parsed === null) return null;
+    if (cacheKey) writeCache(cacheKey, parsed);
+    return parsed;
   }
 
   async function aiNaturalLanguageDiscover(userPrompt) {

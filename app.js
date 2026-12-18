@@ -241,13 +241,41 @@
     }
   }
 
+  const RESERVED_USER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const TMDB_IMAGE_URL_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/[A-Za-z0-9_/.%-]+$/;
+
+  function sanitizeTmdbImageUrl(raw) {
+    const val = String(raw || '').trim();
+    return TMDB_IMAGE_URL_RE.test(val) ? val : '';
+  }
+
+  function sanitizeTmdbSrcSet(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    return val
+      .split(',')
+      .map((entry) => entry.trim().split(/\s+/))
+      .filter((parts) => parts.length === 2 && TMDB_IMAGE_URL_RE.test(parts[0]) && /^\d+[wx]$/.test(parts[1]))
+      .map((parts) => `${parts[0]} ${parts[1]}`)
+      .join(', ');
+  }
+
   function readUsers() {
+    const dict = Object.create(null);
     try {
       const parsed = JSON.parse(localStorage.getItem(CFG.STORAGE_KEYS.USERS) || '{}');
-      return parsed && typeof parsed === 'object' ? parsed : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return dict;
+      for (const key of Object.keys(parsed)) {
+        if (RESERVED_USER_KEYS.has(key)) continue;
+        const val = parsed[key];
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          dict[key] = val;
+        }
+      }
     } catch {
-      return {};
+      return dict;
     }
+    return dict;
   }
 
   /* ---------- Init ---------- */
@@ -465,10 +493,11 @@
   function preloadNextHeroBackdrop() {
     if (state.heroItems.length < 2) return;
     const nextItem = state.heroItems[(state.heroIndex + 1) % state.heroItems.length];
-    if (nextItem?.backdropUrl) {
+    const safeUrl = sanitizeTmdbImageUrl(nextItem?.backdropUrl);
+    if (safeUrl) {
       const img = new Image();
       img.decoding = 'async';
-      img.src = nextItem.backdropUrl;
+      img.src = safeUrl;
     }
   }
 
@@ -476,23 +505,26 @@
     if (!state.heroItems.length) return;
     const item = state.heroItems[state.heroIndex];
     const saved = isInWatchlist(item.media_type, item.id);
+    const safeBackdrop = sanitizeTmdbImageUrl(item.backdropUrl);
+    const safeMediaType = escapeHtml(item.media_type);
+    const safeId = escapeHtml(item.id);
 
     $('heroTrack').innerHTML = `
       <div class="hero-slide">
-        ${item.backdropUrl ? `<div class="hero-backdrop-art" style="background-image:url('${item.backdropUrl}')"></div>` : ''}
+        ${safeBackdrop ? `<div class="hero-backdrop-art" style="background-image:url('${escapeHtml(safeBackdrop)}')"></div>` : ''}
         <div class="hero-content">
           <div class="hero-badges">
-            <span class="award-badge">${item.media_type === 'tv' ? 'SERIES' : 'FEATURE FILM'} · ${item.displayYear}</span>
-            ${item.hasImdb ? `<span class="rating-pill rating-imdb">IMDb ${item.imdbScore}</span>` : ''}
-            ${item.hasLetterboxd ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${item.letterboxdScore}★</span>` : ''}
+            <span class="award-badge">${item.media_type === 'tv' ? 'SERIES' : 'FEATURE FILM'} · ${escapeHtml(item.displayYear)}</span>
+            ${item.hasImdb ? `<span class="rating-pill rating-imdb">IMDb ${escapeHtml(item.imdbScore)}</span>` : ''}
+            ${item.hasLetterboxd ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${escapeHtml(item.letterboxdScore)}★</span>` : ''}
             ${item.awardBadge ? `<span class="award-badge">${SVG_LAUREL} ${escapeHtml(item.awardBadge)}</span>` : ''}
           </div>
           <h1 class="hero-title">${escapeHtml(item.displayTitle)}</h1>
           <p class="hero-overview">${escapeHtml(item.overview || 'Explore cast, verified ratings, and trailers.')}</p>
           <div class="hero-cta-row">
-            <button class="btn-accent" data-action="hero-trailer" data-type="${item.media_type}" data-id="${item.id}">▶ Trailer</button>
-            <button class="btn-outline" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">Dossier</button>
-            <button class="btn-outline" data-action="toggle-watchlist" data-type="${item.media_type}" data-id="${item.id}">
+            <button class="btn-accent" data-action="hero-trailer" data-type="${safeMediaType}" data-id="${safeId}">▶ Trailer</button>
+            <button class="btn-outline" data-action="open-detail" data-type="${safeMediaType}" data-id="${safeId}">Dossier</button>
+            <button class="btn-outline" data-action="toggle-watchlist" data-type="${safeMediaType}" data-id="${safeId}">
               ${saved ? '✓ Saved' : '+ Watchlist'}
             </button>
           </div>
@@ -645,7 +677,7 @@
 
   function syncFilterBadges() {
     const f = state.filters;
-    const fmtLabel = FORMAT_LABELS[f.format] || 'Movies';
+    const fmtLabel = Object.hasOwn(FORMAT_LABELS, f.format) ? FORMAT_LABELS[f.format] : 'Movies';
     const langLabel = f.language ? f.language.toUpperCase() : 'Any';
     $('badge-format').textContent = `${fmtLabel} · ${langLabel}`;
 
@@ -711,7 +743,7 @@
   function renderActiveFilterStrip() {
     const f = state.filters;
     const chips = [];
-    if (f.format !== 'movie') chips.push({ type: 'format', id: '', label: FORMAT_LABELS[f.format] || f.format });
+    if (f.format !== 'movie') chips.push({ type: 'format', id: '', label: Object.hasOwn(FORMAT_LABELS, f.format) ? FORMAT_LABELS[f.format] : f.format });
     if (f.language) chips.push({ type: 'language', id: '', label: `Lang: ${f.language.toUpperCase()}` });
     if (f.minImdb > 0) chips.push({ type: 'imdb', id: '', label: `IMDb ≥ ${f.minImdb.toFixed(1)}` });
     if (f.minLetterboxd > 0) chips.push({ type: 'letterboxd', id: '', label: `Letterboxd ≥ ${f.minLetterboxd.toFixed(1)}★` });
@@ -899,7 +931,7 @@
 
       img.addEventListener('load', markLoaded, { once: true });
       img.addEventListener('error', () => {
-        const fallback = img.dataset.fallbackSrc;
+        const fallback = sanitizeTmdbImageUrl(img.dataset.fallbackSrc);
         if (fallback && img.dataset.fallbackTried !== '1') {
           img.dataset.fallbackTried = '1';
           img.removeAttribute('srcset');
@@ -936,12 +968,17 @@
     );
 
     const safeTitle = escapeHtml(item.displayTitle);
-    const posterMarkup = item.posterUrl
+    const safePoster = sanitizeTmdbImageUrl(item.posterUrl);
+    const safeFallback = sanitizeTmdbImageUrl(item.posterFallbackUrl);
+    const safeSrcSet = sanitizeTmdbSrcSet(item.posterSrcSet);
+    const safeMediaType = escapeHtml(item.media_type);
+    const safeId = escapeHtml(item.id);
+    const posterMarkup = safePoster
       ? `<img
             data-poster-img="1"
-            src="${item.posterUrl}"
-            ${item.posterSrcSet ? `srcset="${item.posterSrcSet}" sizes="(max-width: 560px) 46vw, (max-width: 960px) 28vw, 240px"` : ''}
-            ${item.posterFallbackUrl ? `data-fallback-src="${item.posterFallbackUrl}"` : ''}
+            src="${escapeHtml(safePoster)}"
+            ${safeSrcSet ? `srcset="${escapeHtml(safeSrcSet)}" sizes="(max-width: 560px) 46vw, (max-width: 960px) 28vw, 240px"` : ''}
+            ${safeFallback ? `data-fallback-src="${escapeHtml(safeFallback)}"` : ''}
             data-fallback-title="${safeTitle}"
             alt="${safeTitle}"
             loading="${eager ? 'eager' : 'lazy'}"
@@ -951,7 +988,7 @@
       : `<div class="poster-placeholder">${safeTitle}</div>`;
 
     return `
-      <article class="media-card" style="--i:${Math.min(index, 12)}" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">
+      <article class="media-card" style="--i:${Math.min(index, 12)}" data-action="open-detail" data-type="${safeMediaType}" data-id="${safeId}">
         <div class="poster-wrap">
           ${posterMarkup}
           <div class="card-hover-veil" aria-hidden="true">
@@ -968,11 +1005,11 @@
         </div>
         <div class="card-body">
           <h3 class="card-title">${safeTitle}</h3>
-          <div class="card-sub">${item.displayYear} · ${item.media_type === 'tv' ? 'Series' : 'Film'}</div>
+          <div class="card-sub">${escapeHtml(item.displayYear)} · ${item.media_type === 'tv' ? 'Series' : 'Film'}</div>
           ${item.aiReason ? `<div class="card-sub" style="color:var(--accent);">${escapeHtml(item.aiReason)}</div>` : ''}
           <div class="ratings-strip">
-            ${item.hasImdb ? `<span class="rating-pill rating-imdb">IMDb ${item.imdbScore}</span>` : ''}
-            ${item.hasLetterboxd ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${item.letterboxdScore}</span>` : ''}
+            ${item.hasImdb ? `<span class="rating-pill rating-imdb">IMDb ${escapeHtml(item.imdbScore)}</span>` : ''}
+            ${item.hasLetterboxd ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${escapeHtml(item.letterboxdScore)}</span>` : ''}
             ${!item.hasImdb && !item.hasLetterboxd ? `<span class="rating-pill rating-unrated">Unrated</span>` : ''}
           </div>
         </div>
@@ -1011,22 +1048,21 @@
       const videos = API.extractYouTubeVideos(d);
       const safeTitle = escapeHtml(d.displayTitle);
       const bannerArt = d.backdropUrl || d.posterUrl || '';
-      const detailPosterMarkup = d.posterUrl
+      const safeDetailPoster = sanitizeTmdbImageUrl(d.posterUrl);
+      const safeDetailFallback = sanitizeTmdbImageUrl(d.posterFallbackUrl);
+      const detailPosterMarkup = safeDetailPoster
         ? `<img
             class="detail-poster"
             data-poster-img="1"
-            src="${d.posterUrl}"
-            ${d.posterFallbackUrl ? `data-fallback-src="${d.posterFallbackUrl}"` : ''}
+            src="${escapeHtml(safeDetailPoster)}"
+            ${safeDetailFallback ? `data-fallback-src="${escapeHtml(safeDetailFallback)}"` : ''}
             data-fallback-title="${safeTitle}"
             alt="${safeTitle}"
             decoding="async"
           />`
         : `<div class="poster-placeholder detail-poster">${safeTitle}</div>`;
 
-      const safeBannerArt =
-        typeof bannerArt === 'string' && /^https:\/\/image\.tmdb\.org\/t\/p\/[A-Za-z0-9_/.%-]+$/.test(bannerArt)
-          ? bannerArt
-          : '';
+      const safeBannerArt = sanitizeTmdbImageUrl(bannerArt);
       const safeImdbId =
         typeof d.external_ids?.imdb_id === 'string' && /^tt\d{5,12}$/.test(d.external_ids.imdb_id)
           ? d.external_ids.imdb_id
@@ -1200,7 +1236,9 @@
 
   function renderWatchlistView() {
     const users = readUsers();
-    const displayName = state.activeUser ? users[state.activeUser]?.displayName || state.activeUser : 'Guest';
+    const displayName = state.activeUser && Object.hasOwn(users, state.activeUser)
+      ? users[state.activeUser]?.displayName || state.activeUser
+      : 'Guest';
     $('watchlistHeading').textContent = `${displayName}’s Watchlist`;
 
     const list = getWatchlist();
@@ -1219,24 +1257,28 @@
     grid.innerHTML = filtered
       .map((item, idx) => {
         const safeTitle = escapeHtml(item.displayTitle);
+        const safePoster = sanitizeTmdbImageUrl(item.posterUrl);
+        const safeFallback = sanitizeTmdbImageUrl(item.posterFallbackUrl);
+        const safeMediaType = escapeHtml(item.media_type);
+        const safeId = escapeHtml(item.id);
         return `
-      <article class="media-card" style="--i:${Math.min(idx, 12)}" data-action="open-detail" data-type="${item.media_type}" data-id="${item.id}">
+      <article class="media-card" style="--i:${Math.min(idx, 12)}" data-action="open-detail" data-type="${safeMediaType}" data-id="${safeId}">
         <div class="poster-wrap">
           ${
-            item.posterUrl
-              ? `<img data-poster-img="1" src="${item.posterUrl}" ${item.posterFallbackUrl ? `data-fallback-src="${item.posterFallbackUrl}"` : ''} data-fallback-title="${safeTitle}" alt="${safeTitle}" loading="lazy" decoding="async" />`
+            safePoster
+              ? `<img data-poster-img="1" src="${escapeHtml(safePoster)}" ${safeFallback ? `data-fallback-src="${escapeHtml(safeFallback)}"` : ''} data-fallback-title="${safeTitle}" alt="${safeTitle}" loading="lazy" decoding="async" />`
               : `<div class="poster-placeholder">${safeTitle}</div>`
           }
-          <button type="button" class="card-wl-btn ${item.watched ? 'saved' : ''}" data-action="toggle-watched" data-type="${item.media_type}" data-id="${item.id}" title="Toggle Watched">
+          <button type="button" class="card-wl-btn ${item.watched ? 'saved' : ''}" data-action="toggle-watched" data-type="${safeMediaType}" data-id="${safeId}" title="Toggle Watched">
             ${item.watched ? '✓' : '○'}
           </button>
         </div>
         <div class="card-body">
           <h3 class="card-title">${safeTitle}</h3>
-          <div class="card-sub">${item.displayYear} · ${item.watched ? 'Watched' : 'To Watch'}</div>
+          <div class="card-sub">${escapeHtml(item.displayYear)} · ${item.watched ? 'Watched' : 'To Watch'}</div>
           <div class="ratings-strip">
-            ${item.imdbScore ? `<span class="rating-pill rating-imdb">IMDb ${item.imdbScore}</span>` : ''}
-            ${item.letterboxdScore ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${item.letterboxdScore}</span>` : ''}
+            ${item.imdbScore ? `<span class="rating-pill rating-imdb">IMDb ${escapeHtml(item.imdbScore)}</span>` : ''}
+            ${item.letterboxdScore ? `<span class="rating-pill rating-lb">${SVG_LB_DOTS} ${escapeHtml(item.letterboxdScore)}</span>` : ''}
           </div>
         </div>
       </article>`;
@@ -1246,6 +1288,19 @@
   }
 
   /* ---------- Member Auth (PBKDF2-SHA256 with Per-User Salt + Legacy Migration) ---------- */
+  function timingSafeEqualHex(a, b) {
+    const strA = String(a || '');
+    const strB = String(b || '');
+    const maxLen = Math.max(strA.length, strB.length);
+    let diff = strA.length ^ strB.length;
+    for (let i = 0; i < maxLen; i += 1) {
+      const ca = i < strA.length ? strA.charCodeAt(i) : 0;
+      const cb = i < strB.length ? strB.charCodeAt(i) : 0;
+      diff |= ca ^ cb;
+    }
+    return diff === 0 && maxLen > 0;
+  }
+
   async function sha256(text) {
     const buf = new TextEncoder().encode(text);
     const hash = await crypto.subtle.digest('SHA-256', buf);
@@ -1301,7 +1356,7 @@
 
   function updateAuthUI() {
     const users = readUsers();
-    const isSignedIn = Boolean(state.activeUser && users[state.activeUser]);
+    const isSignedIn = Boolean(state.activeUser && Object.hasOwn(users, state.activeUser));
 
     $('guestAuthButtons').classList.toggle('hidden', isSignedIn);
     $('memberProfileBtn').classList.toggle('hidden', !isSignedIn);
@@ -1338,13 +1393,24 @@
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
-    const username = $('authUsername').value.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    const rawUsername = $('authUsername').value.trim();
     const password = $('authPassword').value;
     const errEl = $('authErrorText');
     errEl.classList.add('hidden');
 
-    if (username.length < 3) {
-      errEl.textContent = 'Username must be at least 3 letters or numbers.';
+    if (rawUsername !== rawUsername.normalize('NFKC') || !/^[A-Za-z0-9._-]{3,32}$/.test(rawUsername)) {
+      errEl.textContent = 'Username must be 3–32 ASCII letters, numbers, dots, underscores, or hyphens.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const username = rawUsername.toLowerCase();
+    if (RESERVED_USER_KEYS.has(username)) {
+      errEl.textContent = 'That username is reserved.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (password.length < 4 || password.length > 128) {
+      errEl.textContent = 'Password must be between 4 and 128 characters.';
       errEl.classList.remove('hidden');
       return;
     }
@@ -1357,12 +1423,16 @@
         errEl.classList.remove('hidden');
         return;
       }
-      if (users[username]) {
+      if (Object.hasOwn(users, username)) {
         errEl.textContent = 'Username already registered. Please log in.';
         errEl.classList.remove('hidden');
         return;
       }
-      const displayName = $('authDisplayName').value.trim() || username;
+      const cleanDisplayName = $('authDisplayName').value
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069\u061C]/g, '')
+        .trim()
+        .slice(0, 64);
+      const displayName = cleanDisplayName || username;
       const derived = await hashPasswordPbkdf2(password);
       users[username] = {
         hash: derived.hash,
@@ -1376,21 +1446,21 @@
       localStorage.setItem(CFG.STORAGE_KEYS.ACTIVE_USER, username);
       showToast(`Welcome, ${displayName}!`);
     } else {
-      const record = users[username];
+      const record = Object.hasOwn(users, username) ? users[username] : null;
       let valid = false;
-      if (record) {
-        if (record.kdf === 'pbkdf2-sha256-100k' && record.salt) {
-          const check = await hashPasswordPbkdf2(password, record.salt);
-          valid = check.hash === record.hash;
-        } else {
-          // Seamless backwards-compatible verification & upgrade for legacy SHA-256 accounts
-          const legacyHash = await sha256(`${username}::wwt_archive_salt::${password}`);
-          if (legacyHash === record.hash) {
-            valid = true;
-            const upgraded = await hashPasswordPbkdf2(password);
-            users[username] = { ...record, hash: upgraded.hash, salt: upgraded.salt, kdf: upgraded.kdf };
-            localStorage.setItem(CFG.STORAGE_KEYS.USERS, JSON.stringify(users));
-          }
+      if (!record) {
+        await hashPasswordPbkdf2(password, '00'.repeat(16));
+      } else if (record.kdf === 'pbkdf2-sha256-100k' && record.salt) {
+        const check = await hashPasswordPbkdf2(password, record.salt);
+        valid = timingSafeEqualHex(check.hash, record.hash);
+      } else {
+        // Seamless backwards-compatible verification & upgrade for legacy SHA-256 accounts
+        const legacyHash = await sha256(`${username}::wwt_archive_salt::${password}`);
+        if (timingSafeEqualHex(legacyHash, record.hash)) {
+          valid = true;
+          const upgraded = await hashPasswordPbkdf2(password);
+          users[username] = { ...record, hash: upgraded.hash, salt: upgraded.salt, kdf: upgraded.kdf };
+          localStorage.setItem(CFG.STORAGE_KEYS.USERS, JSON.stringify(users));
         }
       }
       if (!valid) {
@@ -1969,9 +2039,38 @@
         try {
           const imported = JSON.parse(reader.result);
           if (!Array.isArray(imported)) throw new Error();
-          saveWatchlist(imported);
+          const sanitized = [];
+          for (const raw of imported.slice(0, 2000)) {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+            const id = Number(raw.id);
+            const mediaType = raw.media_type === 'movie' || raw.media_type === 'tv' ? raw.media_type : '';
+            const displayTitle = String(raw.displayTitle ?? raw.title ?? raw.name ?? '').trim().slice(0, 200);
+            if (!Number.isInteger(id) || id <= 0 || !mediaType || !displayTitle) continue;
+            const imdbNum = Number(raw.imdbScore);
+            const imdbScore = Number.isFinite(imdbNum) && imdbNum > 0 && imdbNum <= 10 ? Number(imdbNum.toFixed(1)) : null;
+            const lbNum = Number(raw.letterboxdScore);
+            const letterboxdScore = Number.isFinite(lbNum) && lbNum > 0 && lbNum <= 5 ? Number(lbNum.toFixed(1)) : null;
+            const addedNum = Number(raw.addedAt);
+            const addedAt = Number.isFinite(addedNum) && addedNum > 0 ? addedNum : Date.now();
+            sanitized.push({
+              id,
+              media_type: mediaType,
+              displayTitle,
+              displayYear: String(raw.displayYear ?? '—').trim().slice(0, 16) || '—',
+              posterUrl: sanitizeTmdbImageUrl(raw.posterUrl),
+              posterFallbackUrl: sanitizeTmdbImageUrl(raw.posterFallbackUrl),
+              imdbScore,
+              letterboxdScore,
+              hasImdb: Boolean(imdbScore),
+              hasLetterboxd: Boolean(letterboxdScore),
+              awardBadge: String(raw.awardBadge ?? '').trim().slice(0, 160),
+              watched: Boolean(raw.watched),
+              addedAt
+            });
+          }
+          saveWatchlist(sanitized);
           renderWatchlistView();
-          showToast(`Imported ${imported.length} titles.`);
+          showToast(`Imported ${sanitized.length} titles.`);
         } catch {
           showToast('Invalid watchlist JSON file.');
         }
@@ -2174,6 +2273,7 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 })();

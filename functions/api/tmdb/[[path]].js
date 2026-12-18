@@ -60,7 +60,8 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Content-Type-Options': 'nosniff',
       'Cross-Origin-Resource-Policy': 'same-origin',
-      'Vary': 'Sec-Fetch-Site',
+      'Vary': 'Sec-Fetch-Site, Origin',
+      ...(status >= 400 ? { 'Cache-Control': 'no-store' } : {}),
       ...extraHeaders,
     },
   });
@@ -71,6 +72,16 @@ export async function onRequest(context) {
 
   if (request.method !== 'GET') {
     return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET' });
+  }
+
+  if (request.url.length > 2048) {
+    return jsonResponse({ error: 'URI too long' }, 414);
+  }
+
+  const incomingUrl = new URL(request.url);
+  const origin = request.headers.get('Origin');
+  if (origin && origin !== incomingUrl.origin) {
+    return jsonResponse({ error: 'Forbidden' }, 403);
   }
 
   const fetchSite = request.headers.get('Sec-Fetch-Site');
@@ -96,11 +107,13 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Endpoint not allowed' }, 400);
   }
 
-  const incomingUrl = new URL(request.url);
   const upstreamParams = new URLSearchParams();
   upstreamParams.set('api_key', apiKey);
 
+  let paramCount = 0;
   for (const [key, rawVal] of incomingUrl.searchParams.entries()) {
+    paramCount += 1;
+    if (paramCount > 30) break;
     if (!ALLOWED_QUERY_KEYS.has(key)) continue;
     const val = String(rawVal || '').slice(0, 180).trim();
     if (!val) continue;
@@ -136,7 +149,8 @@ export async function onRequest(context) {
   try {
     const upstreamRes = await fetch(upstreamUrl, {
       headers: { Accept: 'application/json' },
-      cf: { cacheTtl, cacheEverything: true },
+      signal: AbortSignal.timeout(8000),
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': cacheTtl, '400-599': 0 } },
     });
     const bodyText = await upstreamRes.text();
     return new Response(bodyText, {
@@ -146,7 +160,7 @@ export async function onRequest(context) {
         'Cache-Control': upstreamRes.ok ? `public, max-age=${cacheTtl}` : 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Cross-Origin-Resource-Policy': 'same-origin',
-        'Vary': 'Sec-Fetch-Site',
+        'Vary': 'Sec-Fetch-Site, Origin',
       },
     });
   } catch (_err) {
